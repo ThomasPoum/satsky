@@ -78,9 +78,117 @@ function loadHi(tx, ty) {
   hiTiles.set(k, p);
   return p;
 }
+/* ───────────── Relief fin MOLA-HRSC (200 m par point), en paquets sur R2 ─────────────
+   Fabriqué par scripts/build-mars-relief.py : un paquet par case de niveau 3, lu par requêtes partielles.
+   Niveau 3 : altitude exacte ; niveaux 4 à 8 : écart avec la tuile parente agrandie. Si R2 ne répond pas,
+   le relief embarqué (MOLA 1,85 km) reste utilisé. */
+
+const FINE_URL = 'https://pub-29ba919b5ccf42b4af5b2354304970a5.r2.dev/relief/v1/';
+const FT = 208, FN = 210, FL0 = 3, FL1 = 8, FCOUNT = 1365;
+const FBASE = [0, 1, 5, 21, 85, 341];        // rang de la première tuile de chaque niveau dans un paquet
+const packs = new Map();                      // 'rx_ry' -> Promise<DataView> (en-tête)
+const fine = new Map();                       // 'L/x/y' -> { h (m), L, x, y, tex, refs, last } ou Promise
+const fineStat = { ok: 0, fail: 0, down: 0 };
+const fineOff = () => fineStat.down > 12 && fineStat.ok === 0;   // R2 injoignable (erreurs réseau) : on n'insiste pas
+const httpError = r => Object.assign(new Error('relief ' + r.status), { status: r.status });
+const FUP = [0, 1].map(q => {                 // agrandissement parent -> enfant, comme dans le script
+  const i = new Int32Array(FN), u = new Float32Array(FN);
+  for (let k = 0; k < FN; k++) { const f = (q * FT + k) / 2 + 0.25; i[k] = Math.floor(f); u[k] = f - i[k]; }
+  return { i, u };
+});
+function packHead(rx, ry) {
+  const k = rx + '_' + ry;
+  let p = packs.get(k);
+  if (!p) {
+    p = fetch(`${FINE_URL}r${k}.bin`, { headers: { Range: `bytes=0-${8 + 12 * FCOUNT - 1}` } })
+      .then(r => { if (!r.ok) throw httpError(r); return r.arrayBuffer(); })
+      .then(b => { const v = new DataView(b); if (v.getUint32(0, true) !== 0x3145524d) throw new Error('relief : en-tête'); return v; });
+    // Un paquet absent (404) le reste : on ne le redemande pas. Les autres échecs seront retentés.
+    p.catch(e => { if (e.status !== 404 && packs.get(k) === p) packs.delete(k); });
+    packs.set(k, p);
+  }
+  return p;
+}
+async function fetchFine(L, x, y) {
+  const d = L - FL0, rx = x >> d, ry = y >> d, s = 2 ** d;
+  const head = await packHead(rx, ry);
+  const o = 8 + 12 * (FBASE[d] + (y - ry * s) * s + (x - rx * s));
+  const start = head.getUint32(o, true), len = head.getUint32(o + 4, true), step = head.getUint16(o + 8, true);
+  const r = await fetch(`${FINE_URL}r${rx}_${ry}.bin`, { headers: { Range: `bytes=${start}-${start + len - 1}` } });
+  if (!r.ok) throw httpError(r);
+  const blob = new Blob([await r.arrayBuffer()], { type: 'image/webp' });
+  const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  return { px: pixelsOf(bmp), step };
+}
+function loadFine(L, x, y) {
+  const key = `${L}/${x}/${y}`, e = fine.get(key);
+  if (e) { if (!(e instanceof Promise)) e.last = frame; return e instanceof Promise ? e : Promise.resolve(e); }
+  const p = (async () => {
+    const parent = L > FL0 ? await loadFine(L - 1, x >> 1, y >> 1) : null;
+    const { px, step } = await fetchFine(L, x, y);
+    const h = new Float32Array(FN * FN);
+    if (!parent) for (let i = 0; i < h.length; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] - 10000;
+    else {
+      const P = parent.h, X = FUP[x & 1], Y = FUP[y & 1];
+      for (let j = 0, k = 0; j < FN; j++) {
+        const r0 = Y.i[j] * FN, r1 = r0 + FN, v = Y.u[j];
+        for (let i = 0; i < FN; i++, k++) {
+          const c = X.i[i], u = X.u[i];
+          const up = (P[r0 + c] * (1 - u) + P[r0 + c + 1] * u) * (1 - v) + (P[r1 + c] * (1 - u) + P[r1 + c + 1] * u) * v;
+          h[k] = up + (px[k * 4] - 128) * step;
+        }
+      }
+    }
+    const t = { h, L, x, y, tex: null, refs: 0, last: frame };
+    fine.set(key, t);
+    fineStat.ok++;
+    return t;
+  })();
+  p.catch(e => { fineStat.fail++; if (!e.status) fineStat.down++; if (fine.get(key) === p) fine.delete(key); });
+  fine.set(key, p);
+  return p;
+}
+/** Altitude (m) dans une tuile de relief fin, interpolée. */
+function sampleFine(t, lat, lon) {
+  const s = 180 / 2 ** t.L, p = s / FT;
+  const fx = clamp((lon - (-180 + t.x * s)) / p + 0.5, 0, FN - 1.001), fy = clamp((90 - t.y * s - lat) / p + 0.5, 0, FN - 1.001);
+  const x = fx | 0, y = fy | 0, u = fx - x, v = fy - y, i = y * FN + x, h = t.h;
+  return (h[i] * (1 - u) + h[i + 1] * u) * (1 - v) + (h[i + FN] * (1 - u) + h[i + FN + 1] * u) * v;
+}
+/** Pentes est et nord de la tuile, codées comme les tuiles de pentes embarquées (puissance 0,7). */
+function fineTexture(t) {
+  if (t.tex) return t.tex;
+  const s = 180 / 2 ** t.L, p = s / FT, dy = 2 * p * DEG * R * 1000, h = t.h, d = new Uint8Array(FN * FN * 2);
+  const enc = v => { const e = Math.sign(v) * Math.min(Math.abs(v), 1) ** 0.7; return Math.round(127.5 + 127 * e); };
+  for (let j = 0, k = 0; j < FN; j++) {
+    const lat = 90 - t.y * s - (j - 0.5) * p, dx = dy * Math.max(Math.cos(lat * DEG), 0.02);
+    const jn = Math.max(j - 1, 0) * FN, js = Math.min(j + 1, FN - 1) * FN, row = j * FN;
+    for (let i = 0; i < FN; i++, k++) {
+      const ie = Math.min(i + 1, FN - 1), iw = Math.max(i - 1, 0);
+      d[k * 2] = enc((h[row + ie] - h[row + iw]) / (dx * (ie - iw) / 2));
+      d[k * 2 + 1] = enc((h[jn + i] - h[js + i]) / (dy * ((js - jn) / FN) / 2));
+    }
+  }
+  const tex = new THREE.DataTexture(d, FN, FN, THREE.RGFormat, THREE.UnsignedByteType);
+  tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return (t.tex = tex);
+}
+function pruneFine() {
+  for (const [k, t] of fine) if (!(t instanceof Promise) && t.refs <= 0 && t.last < frame - 600) {
+    if (t.tex) t.tex.dispose();
+    fine.delete(k);
+  }
+}
+
 /** Altitude du sol en km au-dessus de l'aréoïde ; détaillée si la case est déjà chargée. */
 function heightAt(lat, lon) {
   lon = wrap180(lon);
+  for (let L = FL1; L >= FL0; L--) {          // le relief fin le plus détaillé déjà chargé
+    const s = 180 / 2 ** L, x = clamp(Math.floor((lon + 180) / s), 0, 2 ** (L + 1) - 1), y = clamp(Math.floor((90 - lat) / s), 0, 2 ** L - 1);
+    const f = fine.get(`${L}/${x}/${y}`);
+    if (f && !(f instanceof Promise)) { f.last = frame; return sampleFine(f, lat, lon) / 1000; }
+  }
   const [tx, ty] = hiKey(lat, lon), t = hiTiles.get(tx + '_' + ty);
   if (t && !(t instanceof Promise)) { t.last = frame; return sampleHi(t, tx, ty, lat, lon); }
   return sampleLow(lat, lon);
@@ -168,7 +276,9 @@ const terrainFrag = /* glsl */`
 precision highp float;
 precision highp int;
 ${ATMO}
-uniform sampler2D tColor, tNorm, tK, tK0;
+uniform sampler2D tColor, tNorm, tK, tK0, tFine;
+uniform vec4 uFx;             // échelle et décalage vers la tuile de relief fin (210 points, dont 1 de marge)
+uniform float uFine;
 uniform vec4 uKx, uK0x;       // échelle et décalage vers l'image CTX de la tuile, et vers celle de référence
 uniform float uK, uKGain;
 uniform vec4 uCx, uNx;        // échelle (xy) et décalage (zw) vers la tuile de couleur / de pentes
@@ -230,7 +340,11 @@ void main() {
   vec2 pn = float(${GUT}) + (uNx.zw + vUv * uNx.xy) * float(${NPX});
   vec2 pn2 = pn + vec2(${NPX + 2 * GUT}.0, 0.0), sz = vec2(${2 * (NPX + 2 * GUT)}.0, ${NPX + 2 * GUT}.0);
   float se, sn;
-  if (uSmooth > 0.5) { se = slope(bicubic(pn)); sn = slope(bicubic(pn2)); }
+  if (uFine > 0.5) {
+    vec2 f = texture2D(tFine, (1.0 + (uFx.zw + vUv * uFx.xy) * ${FT}.0) / ${FN}.0).rg;
+    se = slope(f.r); sn = slope(f.g);
+  }
+  else if (uSmooth > 0.5) { se = slope(bicubic(pn)); sn = slope(bicubic(pn2)); }
   else { se = slope(texture2D(tNorm, pn / sz).r); sn = slope(texture2D(tNorm, pn2 / sz).r); }
 
   // ── Terraformation : eau dans les creux, végétation selon la latitude, l'altitude et l'humidité ──
@@ -420,9 +534,17 @@ class Node {
       const kl = Math.min(this.l, KMAX);
       this.res.push(acquire('k', kl, this.x >> (this.l - kl), this.y >> (this.l - kl)), acquire('k', KREF, this.x >> (this.l - KREF), this.y >> (this.l - KREF)));
     }
-    const jobs = this.res.map(e => e.promise);
+    const jobs = this.res.map(e => e.promise), nr = jobs.length;
     if (this.l > HL) jobs.push(loadHi(this.x >> (this.l - HL), this.y >> (this.l - HL)));
-    Promise.all(jobs).then(r => { if (this.gen === gen && this.state === LOADING) { this.hi = this.l > HL ? r[r.length - 1] : null; buildQueue.push(this); } })
+    // Relief fin : son absence (R2 injoignable, case manquante) ne bloque pas la tuile.
+    const fl = Math.min(this.l, FL1), nf = this.l >= FL0 && !fineOff() ? jobs.length : -1;
+    if (nf >= 0) jobs.push(loadFine(fl, this.x >> (this.l - fl), this.y >> (this.l - fl)).catch(() => null));
+    Promise.all(jobs).then(r => {
+      if (this.gen !== gen || this.state !== LOADING) return;
+      this.hi = this.l > HL ? r[nr] : null;
+      this.fine = nf >= 0 ? r[nf] : null;
+      buildQueue.push(this);
+    })
       .catch(() => { if (this.gen !== gen || this.state !== LOADING) return; this.dispose(); this.retry = performance.now() + 4000; });
   }
   build() {
@@ -430,13 +552,13 @@ class Node {
     const n = SEG + 1, count = n * n + 4 * n;
     const pos = new Float32Array(count * 3), up = new Float32Array(count * 3), uv = new Float32Array(count * 2);
     const hh = new Float32Array(count), skirt = new Float32Array(count);
-    const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL), hi = this.hi;
+    const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL), hi = this.hi, fn = this.fine;
     let sum = 0, amp = 0, rad = 0, k = 0;
     for (let j = 0; j < n; j++) {
       const lat = this.latN - this.size * j / SEG;
       for (let i = 0; i < n; i++, k++) {
         const lon = this.lonW + this.size * i / SEG;
-        const h = hi ? sampleHi(hi, tx, ty, lat, lon) : sampleLow(lat, lon);
+        const h = fn ? sampleFine(fn, lat, lon) / 1000 : hi ? sampleHi(hi, tx, ty, lat, lon) : sampleLow(lat, lon);
         dirOf(lat, lon, tmpV);
         up[k * 3] = tmpV.x; up[k * 3 + 1] = tmpV.y; up[k * 3 + 2] = tmpV.z;
         pos[k * 3] = tmpV.x * R - this.center.x; pos[k * 3 + 1] = tmpV.y * R - this.center.y; pos[k * 3 + 2] = tmpV.z * R - this.center.z;
@@ -467,6 +589,7 @@ class Node {
         ...hemi[this.x >> this.l], uWx: { value: xf(0) },
         tK: { value: this.res[2]?.tex || blank }, tK0: { value: this.res[3]?.tex || blank },
         uKx: { value: xf(KMAX) }, uK0x: { value: xf(KREF) }, uK: { value: this.res[2]?.tex && this.res[3]?.tex ? 1 : 0 },
+        tFine: { value: fn ? fineTexture(fn) : blank }, uFx: { value: xf(FL1) }, uFine: { value: fn ? 1 : 0 },
         uCx: { value: xf(CMAX) }, uNx: { value: xf(NMAX) }, uSmooth: { value: this.l > NMAX ? 1 : 0 }, uSkirt: { value: skirtLen },
       },
     });
@@ -476,6 +599,8 @@ class Node {
     this.mesh.matrixAutoUpdate = false; this.mesh.updateMatrix();
     scene.add(this.mesh);
     this.hi = null;
+    if (fn) { fn.refs++; this.fineRef = fn; }
+    this.fine = null;
     this.state = READY;
   }
   dispose() {
@@ -483,7 +608,8 @@ class Node {
     if (this.children) { for (const c of this.children) c.dispose(); this.children = null; }
     if (this.mesh) { scene.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh = null; }
     if (this.res) { this.res.forEach(release); this.res = null; }
-    this.state = NONE; this.hi = null;
+    if (this.fineRef) { this.fineRef.refs--; this.fineRef.last = frame; this.fineRef = null; }
+    this.state = NONE; this.hi = null; this.fine = null;
   }
 }
 
@@ -536,6 +662,7 @@ function selectTiles() {
   for (const t0 = performance.now(); buildQueue.length && performance.now() - t0 < 7;) buildQueue.shift().build();
   if (frame % 120 === 0) {
     for (const r of roots) prune(r);
+    pruneFine();
     if (hiTiles.size > 40) for (const [k, t] of hiTiles) if (!(t instanceof Promise) && t.last < frame - 600) hiTiles.delete(k);
   }
 }
@@ -1266,4 +1393,4 @@ function probe() {                   // couleur au centre de l'image, juste apr�
   gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
   return [...px];
 }
-window.mars = { probe, pins, measure, gcKm, setTool, get tool() { return tool; }, setTerra, anchor, lookAround, keys, get alt() { return camDist - R; }, levels: () => shown.reduce((a, n) => (a[n.l] = (a[n.l] || 0) + 1, a), {}), view, sun, stats, heightAt, sampleLow, flyTo, shared, camera, get agl() { return camAgl; }, get ready() { return running; } };
+window.mars = { probe, fine: fineStat, pins, measure, gcKm, setTool, get tool() { return tool; }, setTerra, anchor, lookAround, keys, get alt() { return camDist - R; }, levels: () => shown.reduce((a, n) => (a[n.l] = (a[n.l] || 0) + 1, a), {}), view, sun, stats, heightAt, sampleLow, flyTo, shared, camera, get agl() { return camAgl; }, get ready() { return running; } };

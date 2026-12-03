@@ -49,7 +49,9 @@ Les gros groupes sont préparés par tranches et le calcul SGP4 est étalé sur 
 
 👉 **https://thomaspoum.github.io/satsky/mars/** : une planète Mars autour de laquelle on tourne, et sur laquelle on descend en zoomant.
 
-- **Relief réel** : altimétrie laser MOLA (Mars Global Surveyor, NASA), 1,85 km par point, dans la géométrie et dans l'éclairage. L'exagération se règle de ×1 à ×10.
+- **Relief réel** : altimétrie laser MOLA (Mars Global Surveyor, NASA), 1,85 km par point, embarquée dans l'app ; de près, le relief MOLA-HRSC de l'USGS (MOLA et caméra stéréo HRSC de Mars Express), **200 m par point**, chargé à la demande depuis un bucket Cloudflare R2. Dans la géométrie et dans l'éclairage ; l'exagération se règle de ×1 à ×10.
+- **Images de près** : mosaïque CTX (Mars Reconnaissance Orbiter, Murray Lab / Caltech), **5 m par pixel**, servie par Esri et lue tuile par tuile. Elle module la carte couleur, qui garde les teintes ; elle s'efface au-delà de 62–75° de latitude, où givre et glace font ressortir les raccords entre bandes.
+- **Sans réseau** (ou si R2 / Esri ne répondent pas), la page garde le relief et les images embarqués.
 - **Niveaux de détail** : un arbre de tuiles charge des données plus fines à mesure qu'on s'approche (981 tuiles, 20 Mo en tout, quelques centaines de ko pour la vue globale).
 - **Soleil et atmosphère** : heure solaire, saison, rotation de la planète, brume de poussière, lueur bleue du coucher de Soleil.
 - **Lieux** : volcans, bassins, sites d'atterrissage ; un clic y emmène.
@@ -59,7 +61,7 @@ Les gros groupes sont préparés par tranches et le calcul SGP4 est étalé sur 
 
 Sous 2 km par point environ, le sol est complété par un grain fractal : ce détail-là n'est pas mesuré.
 
-Les tuiles de `mars/data` se refabriquent avec `python3 scripts/build-mars.py megt90n000fb.img 8k_mars.jpg mars/data` (sources : [MOLA MEGDR](https://pds-geosciences.wustl.edu/missions/mgs/megdr.html), domaine public ; [carte couleur Solar System Scope](https://www.solarsystemscope.com/textures/), CC BY 4.0). Le rendu utilise [three.js](https://threejs.org) (MIT).
+Les tuiles de `mars/data` se refabriquent avec `python3 scripts/build-mars.py megt90n000fb.img 8k_mars.jpg mars/data` (sources : [MOLA MEGDR](https://pds-geosciences.wustl.edu/missions/mgs/megdr.html), domaine public ; [carte couleur Solar System Scope](https://www.solarsystemscope.com/textures/), CC BY 4.0). Le relief fin se refabrique avec `python3 scripts/build-mars-relief.py Mars_HRSC_MOLA_BlendDEM_Global_200mp_v2.tif sortie/` ([source USGS](https://planetarymaps.usgs.gov/mosaic/Mars/HRSC_MOLA_Blend/), 11,4 Go, domaine public) : 128 paquets (un par case de 22,5°, environ 1 365 tuiles chacun) à déposer dans le bucket sous `relief/v1/`. Le bucket doit être public et autoriser en CORS le site (GET, HEAD, en-têtes `*`). Le rendu utilise [three.js](https://threejs.org) (MIT).
 
 ## Lancer en local
 

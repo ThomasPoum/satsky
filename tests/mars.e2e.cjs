@@ -152,3 +152,22 @@ test('Mars : les repères enregistrés avant une mise à jour sont conservés et
   expect(stored).toEqual(saved);
   expect(errors).toEqual([]);
 });
+
+// Sources externes (relief fin sur R2, images CTX chez Esri) injoignables : la page garde le relief et les images
+// embarqués, sans erreur, et descend quand même au zoom.
+test('Mars : sans relief fin ni images CTX, repli sur les données embarquées', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  await page.route(/r2\.dev|astro\.arcgis\.com/, r => r.abort('internetdisconnected'));
+  await page.goto('/mars/index.html');
+  await page.waitForFunction(() => window.mars && window.mars.ready, null, { timeout: 60_000 });
+  await page.evaluate(() => { const m = window.mars; m.sun.speed = 0; m.flyTo(-9, -71, 40); m.view.rate = 60; });
+  await page.waitForFunction(() => Math.abs(window.mars.view.dist - 40) < 0.05, null, { timeout: 60_000 });
+  await page.waitForFunction(() => Object.keys(window.mars.levels()).some(l => +l >= 6), null, { timeout: 60_000 });
+  const f = await page.evaluate(() => window.mars.fine);
+  expect(f.ok).toBe(0);
+  expect(f.down).toBeGreaterThan(0);
+  const [r, g, b] = await page.evaluate(() => window.mars.probe());
+  expect(r).toBeGreaterThan(b);
+  expect(errors).toEqual([]);
+});
