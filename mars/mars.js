@@ -302,7 +302,7 @@ const camera = new THREE.PerspectiveCamera(45, 1, 1, 1e5);
 const shared = {
   uSun: { value: new THREE.Vector3(1, 0, 0) },
   uCam: { value: new THREE.Vector3() },
-  uEx: { value: 3 },
+  uEx: { value: 1 },
   uHs: { value: 11 },
   uPix: { value: 0.001 },      // angle d'un pixel, en radians
   uTerra: { value: 0 },        // avancement de la terraformation, de 0 à 1
@@ -1079,7 +1079,7 @@ function flyByKeys(dt) {
 const EYE = 0.0018, WALK_SPEED = 0.0015, TRANS_S = 2, UP_DIST = 20, PITCH_MAX = 85 * DEG;
 const walk = {
   on: false, trans: null, h: EYE, up: new THREE.Vector3(0, 1, 0), fwd: new THREE.Vector3(0, 0, -1), pitch: 0, eye: R,
-  prevEx: 3, joy: new THREE.Vector2(),
+  prevEx: 1, joy: new THREE.Vector2(),
   dest: null,              // trajet vers un point touché : { to (verticale d'arrivée), d0 (km), t (s), steer }
   last: null,              // dernier trajet achevé : { d (km parcourus), t (s) }, pour les tests
 };
@@ -1112,23 +1112,23 @@ function land(lat, lon) {
   walk.on = true; walk.joy.set(0, 0); walk.dest = null; keys.clear(); view.vel.set(0, 0);
   syncGround();
 }
-/** Le pivot orbital au-dessus de l'endroit où l'on est, cap conservé, à UP_DIST km et à l'exagération ex. */
-function orbitAbove(ex) {
+/** Le pivot orbital au-dessus de l'endroit où l'on est, à UP_DIST km et à l'exagération ex : cap conservé, ou nord en haut. */
+function orbitAbove(ex, north = false) {
   const lat = latOf(walk.up), lon = lonOf(walk.up);
   const e = wR.set(0, 1, 0).cross(walk.up);
   if (e.lengthSq() < 1e-10) e.set(0, 0, -1);
   e.normalize();
   const n = wU.copy(walk.up).cross(e);
-  view.q.copy(rigAt(lat, lon, Math.atan2(walk.fwd.dot(e), walk.fwd.dot(n)))); view.qGoal.copy(view.q);
+  view.q.copy(rigAt(lat, lon, north ? 0 : Math.atan2(walk.fwd.dot(e), walk.fwd.dot(n)))); view.qGoal.copy(view.q);
   view.rP = view.rPGoal = R + ex * surfaceAt(lat, lon);
   view.dist = view.distGoal = UP_DIST;
   view.tilt = view.tiltGoal = 0;
   view.onGround = true; view.vel.set(0, 0); view.rate = 3; view.snap = null;
 }
-/** Repartir : remonte en douceur vers la vue orbitale au-dessus du point, et rend l'exagération d'avant. */
+/** Repartir : remonte en douceur vers la vue orbitale au-dessus du point, nord en haut, et rend l'exagération d'avant. */
 function leaveGround() {
   if (!walk.on || walk.trans?.kind === 'up') return;
-  orbitAbove(walk.prevEx);
+  orbitAbove(walk.prevEx, true);
   walk.trans = { kind: 'up', t: 0, from: camera.position.clone(), fromQ: camera.quaternion.clone(), fromEx: shared.uEx.value };
   walk.joy.set(0, 0); walk.dest = null; keys.clear();
   syncGround();

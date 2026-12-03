@@ -242,9 +242,14 @@ test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ p
   expect(trip.d * 1000 / trip.t).toBeGreaterThan(1); expect(trip.d * 1000 / trip.t).toBeLessThan(1.6);   // le pas de marche
   expect(await page.evaluate(() => window.mars.agl * 1000)).toBeCloseTo(1.8, 0);
 
-  // Repartir : retour à la vue orbitale au-dessus du point, avec l'exagération d'avant.
+  // Repartir : retour à la vue orbitale au-dessus du point, nord en haut, avec l'exagération d'avant.
+  await page.evaluate(() => window.mars.walkLook(2, 0));                  // regard tourné vers le sud-ouest avant de repartir
   await page.getByRole('button', { name: 'Repartir' }).click();
   await page.waitForFunction(() => !window.mars.walk.on, null, { timeout: 60_000 });
+  const north = await page.evaluate(() => { const m = window.mars, r = Math.PI / 180, la = m.view.lat * r, lo = m.view.lon * r, V = m.camera.position.constructor;
+    const n = new V(-Math.sin(la) * Math.cos(lo), Math.cos(la), Math.sin(la) * Math.sin(lo));
+    return { side: new V(1, 0, 0).applyQuaternion(m.camera.quaternion).dot(n), ahead: m.camera.getWorldDirection(new V()).dot(n) }; });
+  expect(Math.abs(north.side)).toBeLessThan(0.01); expect(north.ahead).toBeGreaterThan(0);   // le regard part vers le nord
   expect(await page.evaluate(() => window.mars.shared.uEx.value)).toBe(ex0);
   expect(await page.evaluate(() => window.mars.agl)).toBeGreaterThan(1);
   await expect(page.locator('#sEx')).toBeEnabled();
