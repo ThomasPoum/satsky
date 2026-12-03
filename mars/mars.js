@@ -771,7 +771,7 @@ class Node {
     dropNet(this);
     if (this.img) { for (const k in this.img) if (this.img[k]) release(this.img[k]); this.img = null; }
     if (this.fineRef) { this.fineRef.refs--; this.fineRef.last = frame; this.fineRef = null; }
-    this.state = NONE; this.hi = null; this.grid = null; this.rebuild = false; this.texGen = this.fineGen = -1;
+    this.state = NONE; this.hi = null; this.grid = null; this.rebuild = false; this.used = false; this.texGen = this.fineGen = -1;
   }
 }
 
@@ -912,17 +912,19 @@ function preload(n) {
   if (wantsSplit(n)) for (const c of kids(n)) preload(c);
   else { n.wantedAt = frame; wantNet(n); }      // la tuile qui sera affichée : ses images partent dès maintenant
 }
-// Les enfants remplacent leur parent quand ils sont tous construits, et pas moins fins que lui en relief (sinon le
-// parent reste affiché le temps de leur reconstruction).
-const caughtUp = c => { refreshFine(c); return c.state === READY && !c.rebuild; };
+// Les enfants remplacent leur parent quand ils sont tous construits, et, la première fois, pas moins fins que lui en
+// relief (le parent reste affiché le temps de leur reconstruction). Déjà en usage, un enfant se refait sur place :
+// l'ancien maillage reste jusqu'à l'échange, et revenir au parent ferait sauter tout le sol à un niveau plus grossier.
+const caughtUp = c => { refreshFine(c); return c.state === READY && !(c.rebuild && !c.used); };
 function visit(n) {
   n.last = frame;
   if (culled(n)) return;
+  n.used = true;
   refreshImages(n); refreshFine(n);
   const split = wantsSplit(n);
   if (split) {
     const ch = kids(n);
-    if (ch.every(caughtUp)) { for (const c of ch) visit(c); return; }
+    if (ch.every(caughtUp)) { n.kidsShown = frame; for (const c of ch) visit(c); return; }
     for (const c of ch) preload(c);
   }
   n.mesh.visible = true; shown.push(n);
@@ -943,7 +945,9 @@ function shownNode(lat, lon) {
   lon = wrap180(lon);
   let n = roots[lon < 0 ? 0 : 1];
   const inside = c => lat <= c.latN && lat >= c.latN - c.size && lon >= c.lonW && lon <= c.lonW + c.size;
-  while (n.children && n.children.every(c => c.state === READY) && wantsSplit(n)) {
+  // Exactement ce que la dernière sélection a montré (visit) : un parent gardé le temps qu'un enfant se refasse reste
+  // le sol, pour la marche comme pour la visée.
+  while (n.children && n.kidsShown >= frame - 1 && n.children.every(c => c.state === READY && c.grid)) {
     const c = n.children.find(inside);
     if (!c) break;
     n = c;
