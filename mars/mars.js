@@ -869,7 +869,7 @@ function pan(right, fwd, both = false) {     // angles en radians, à altitude c
   view.qGoal.multiply(qTmp.setFromAxisAngle(AX, -fwd)).multiply(qTmp.setFromAxisAngle(AZ, -right)).normalize();
   if (both) view.q.multiply(qTmp.setFromAxisAngle(AX, -fwd)).multiply(qTmp.setFromAxisAngle(AZ, -right)).normalize();
 }
-function userMoved() { view.rate = 14; }
+function userMoved() { view.rate = 14; view.snap = null; }
 /** Surface sur laquelle on vole : le sol, ou la mer là où elle le recouvre. */
 const surfaceAt = (lat, lon) => Math.max(heightAt(lat, lon), shared.uSea.value);
 function flyTo(lat, lon, dist, keepHeading = false, heading = 0) {
@@ -882,6 +882,7 @@ function flyTo(lat, lon, dist, keepHeading = false, heading = 0) {
   if (dist) {
     view.distGoal = clamp(dist, MIN_DIST, MAX_DIST);
     view.rPGoal = R + shared.uEx.value * surfaceAt(lat, lon);
+    view.snap = { lat, lon };
     view.tiltGoal = clamp(view.tiltGoal, -autoTilt(view.distGoal), ORBIT_MAX - autoTilt(view.distGoal));
     view.onGround = true;
   }
@@ -976,6 +977,9 @@ function updateCamera(dt) {
     view.q.premultiply(qTmp); view.qGoal.premultiply(qTmp);
   }
   flyByKeys(dt);
+  // Vol vers un lieu : le pivot vise le sol d'arrivée, recalé à mesure que le relief s'affine. Les reliefs survolés
+  // soulèvent la caméra en chemin (plus bas), sans la laisser perchée à l'arrivée. Tout geste y met fin.
+  if (view.snap) view.rPGoal = R + shared.uEx.value * surfaceAt(view.snap.lat, view.snap.lon);
   if (view.vel.lengthSq() > 1e-12) {
     pan(view.vel.x * dt, view.vel.y * dt);
     view.vel.multiplyScalar(Math.exp(-dt * 4));
@@ -1055,6 +1059,7 @@ function goTo(cx, cy) {
   flyTo(latOf(p), lonOf(p), Math.max(t * 0.35, 6), true);
 }
 canvas.addEventListener('pointerdown', e => {
+  view.snap = null;
   canvas.setPointerCapture(e.pointerId);
   const mode = e.button === 2 || e.button === 1 || e.ctrlKey ? 'orbit' : e.shiftKey || view.look ? 'look' : 'pan';
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mode });
@@ -1109,6 +1114,7 @@ canvas.addEventListener('pointercancel', pointerEnd);
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('dblclick', e => { if (!tool) goTo(e.clientX, e.clientY); });
 canvas.addEventListener('wheel', e => {
+  view.snap = null;
   e.preventDefault();
   const now = performance.now();
   if (now - lastWheel > 400) anchor();

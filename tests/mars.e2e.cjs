@@ -175,6 +175,15 @@ test('Mars : un repère modifié ne fait perdre ni changer aucun autre repère',
   expect(stored).toEqual([{ ...saved[0], name: 'Base Alpha renommée' }, ...saved.slice(1)]);
 });
 
+// Vol vers le fond d'un canyon : les reliefs survolés en route ne doivent pas laisser la caméra perchée à l'arrivée.
+test('Mars : un vol vers Valles Marineris arrive près du sol', async ({ page }) => {
+  await page.goto('/mars/index.html');
+  await page.waitForFunction(() => window.mars && window.mars.ready, null, { timeout: 60_000 });
+  await page.evaluate(() => { const m = window.mars; m.sun.speed = 0; m.flyTo(-13.8, -59.2, 0.5, false, 1); });
+  await page.waitForFunction(() => Math.abs(window.mars.view.dist - 0.5) < 0.02, null, { timeout: 60_000 });
+  await expect.poll(() => page.evaluate(() => window.mars.agl), { timeout: 30_000 }).toBeLessThan(1);
+});
+
 // Sources externes (relief fin sur R2, images CTX chez Esri) injoignables : la page garde le relief et les images
 // embarqués, sans erreur, et descend quand même au zoom.
 test('Mars : sans relief fin ni images CTX, repli sur les données embarquées', async ({ page }) => {
