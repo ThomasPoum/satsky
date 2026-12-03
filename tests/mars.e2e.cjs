@@ -44,7 +44,8 @@ test('Mars : se déplacer garde l’altitude, terraformation, clic sur un nom', 
   await expect.poll(async () => (await pose()).lat, { timeout: 30_000 }).toBeLessThan(a.lat - 0.3);
   const b = await pose();
   expect(Math.abs(b.alt - a.alt)).toBeLessThan(0.001);        // même altitude au-dessus du niveau zéro
-  // Regarder autour de soi ne déplace pas la caméra.
+  // Regarder autour de soi ne déplace pas la caméra. On attend d'abord la fin de l'élan du glisser.
+  await page.waitForFunction(() => window.mars.view.vel.lengthSq() < 1e-14, null, { timeout: 30_000 });
   const before = await page.evaluate(() => window.mars.camera.position.toArray());
   await page.evaluate(() => window.mars.lookAround(0.6, -0.4));
   await page.waitForTimeout(300);

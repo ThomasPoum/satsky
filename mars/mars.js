@@ -4,11 +4,15 @@ import * as THREE from './three.module.min.js';
 
 const R = 3389.5, DEG = Math.PI / 180;
 const SEG = 48;            // segments par côté de tuile
-const MAXL = 12;           // niveau le plus fin : 0,044° par tuile, l'image CTX à 5 m par pixel
+const MAXL = 17;           // niveau le plus fin : 0,0014° par tuile (80 m), l'image HiRISE à 16 cm par pixel
 const KMIN = 4, KMAX = 12;  // niveaux où l'image CTX (Murray Lab, servie par Esri) affine la couleur
 const KREF = 3;             // niveau CTX de référence, à la résolution de la carte couleur (2,6 km par pixel)
 // Même découpage que nos tuiles : niveau z = 2^(z+1) x 2^z tuiles de 180/2^z degrés, origine (-180°, 90°).
 const CTX_URL = (l, x, y) => `https://astro.arcgis.com/arcgis/rest/services/OnMars/CTX/MapServer/tile/${l}/${y}/${x}`;
+// HiRISE (MRO, Université d'Arizona), même découpage, sur les seuls sites photographiés : ailleurs, 404 ou noir.
+const IMIN = 13, IMAX = 17;  // niveaux où HiRISE prend le relais de CTX (2,5 m à 16 cm par pixel)
+const IREF = 12;             // niveau HiRISE de référence, à la résolution de CTX (5 m par pixel)
+const HIRISE_URL = (l, x, y) => `https://astro.arcgis.com/arcgis/rest/services/OnMars/HiRISE/MapServer/tile/${l}/${y}/${x}`;
 const CMAX = 3, NMAX = 4;  // niveaux les plus fins des tuiles de couleur et de pentes
 const HL = 3;              // niveau des cases d'altitude détaillée
 const CPX = 512, NPX = 360, GUT = 4;
@@ -276,7 +280,9 @@ const terrainFrag = /* glsl */`
 precision highp float;
 precision highp int;
 ${ATMO}
-uniform sampler2D tColor, tNorm, tK, tK0, tFine;
+uniform sampler2D tColor, tNorm, tK, tK0, tFine, tI, tI0;
+uniform vec4 uIx, uI0x;
+uniform float uI;
 uniform vec4 uFx;             // échelle et décalage vers la tuile de relief fin (210 points, dont 1 de marge)
 uniform float uFine;
 uniform vec4 uKx, uK0x;       // échelle et décalage vers l'image CTX de la tuile, et vers celle de référence
@@ -328,13 +334,23 @@ void main() {
   // qui garde les teintes et les grandes nuances ; CTX n'ajoute que ce qui est plus fin qu'elle.
   float kDet = 0.0;
   if (uK > 0.5) {
-    float g = texture2D(tK, uKx.zw + vUv * uKx.xy).r, g0 = texture2D(tK0, uK0x.zw + vUv * uK0x.xy).r;
+    vec2 a = texture2D(tK, uKx.zw + vUv * uKx.xy).rg, a0 = texture2D(tK0, uK0x.zw + vUv * uK0x.xy).rg;
+    float g = a.r / max(a.g, 0.004), g0 = a0.r / max(a0.g, 0.004);
     float r = clamp(pow((g + 0.02) / (g0 + 0.02), 2.2 * uKGain), 0.2, 3.5);
-    // Trous de la mosaïque (noir pur) : pas de donnée, ni dans l'image ni dans sa référence.
+    // Trous de la mosaïque : pas de donnée, ni dans l'image ni dans sa référence (canal vert, voir maskedTexture).
     // Vers les pôles, givre et glace font ressortir les écarts de luminosité entre bandes CTX (une par orbite,
     // du nord au sud) : le détail s'efface entre 62° et 75° de latitude.
-    kDet = smoothstep(0.02, 0.06, g) * smoothstep(0.02, 0.06, g0) * (1.0 - smoothstep(0.883, 0.966, abs(up.y)));
+    kDet = smoothstep(0.3, 0.8, a.g) * smoothstep(0.3, 0.8, a0.g) * (1.0 - smoothstep(0.883, 0.966, abs(up.y)));
     albedo *= mix(1.0, r, kDet);
+  }
+  // HiRISE, là où il existe : même principe, par rapport à lui-même vu à 5 m par pixel (la finesse de CTX).
+  if (uI > 0.5) {
+    vec2 a = texture2D(tI, uIx.zw + vUv * uIx.xy).rg, a0 = texture2D(tI0, uI0x.zw + vUv * uI0x.xy).rg;
+    float g = a.r / max(a.g, 0.004), g0 = a0.r / max(a0.g, 0.004);
+    float r = clamp(pow((g + 0.02) / (g0 + 0.02), 2.2 * uKGain), 0.2, 3.5);
+    float m = smoothstep(0.3, 0.8, a.g) * smoothstep(0.3, 0.8, a0.g);
+    albedo *= mix(1.0, r, m);
+    kDet = max(kDet, m);
   }
 
   vec2 pn = float(${GUT}) + (uNx.zw + vUv * uNx.xy) * float(${NPX});
@@ -447,9 +463,10 @@ function acquire(kind, l, x, y) {
   let e = texCache.get(key);
   if (!e) {
     e = { key, refs: 0, tex: null, dead: false };
-    const url = kind === 'k' ? CTX_URL(l, x, y) : `${DATA}${key}.webp`;
+    const url = kind === 'k' ? CTX_URL(l, x, y) : kind === 'i' ? HIRISE_URL(l, x, y) : `${DATA}${key}.webp`;
     e.promise = loadBitmap(url).then(bmp => {
       if (e.dead) { bmp.close(); return e; }
+      if (kind === 'k' || kind === 'i') { e.tex = maskedTexture(bmp); return e; }
       const t = new THREE.Texture(bmp);
       t.flipY = false; t.generateMipmaps = true;
       t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
@@ -462,12 +479,23 @@ function acquire(kind, l, x, y) {
       return e;
     });
     // Une image CTX absente ou un service injoignable ne bloque pas la tuile : elle s'affiche sans ce détail.
-    if (kind === 'k') e.promise = e.promise.catch(() => e);
+    if (kind === 'k' || kind === 'i') e.promise = e.promise.catch(() => e);
     e.promise.catch(() => { if (texCache.get(key) === e) texCache.delete(key); });
     texCache.set(key, e);
   }
   e.refs++;
   return e;
+}
+/** Image CTX ou HiRISE : le noir pur veut dire « pas de donnée » (hors couverture, raccords entre bandes).
+    Rouge = luminance, nulle là où il n'y a rien ; vert = présence. Le shader divise l'un par l'autre après filtrage :
+    les trous ne débordent pas en liserés sombres, même lissés ou réduits. */
+function maskedTexture(bmp) {
+  const w = bmp.width, h = bmp.height, px = pixelsOf(bmp), d = new Uint8Array(w * h * 2);
+  for (let i = 0, n = w * h; i < n; i++) { const v = px[i * 4]; if (v > 2) { d[i * 2] = v; d[i * 2 + 1] = 255; } }
+  const t = new THREE.DataTexture(d, w, h, THREE.RGFormat, THREE.UnsignedByteType);
+  t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+  t.anisotropy = maxAniso; t.needsUpdate = true;
+  return t;
 }
 function release(e) {
   if (--e.refs > 0) return;
@@ -534,7 +562,22 @@ class Node {
       const kl = Math.min(this.l, KMAX);
       this.res.push(acquire('k', kl, this.x >> (this.l - kl), this.y >> (this.l - kl)), acquire('k', KREF, this.x >> (this.l - KREF), this.y >> (this.l - KREF)));
     }
-    const jobs = this.res.map(e => e.promise), nr = jobs.length;
+    if (this.l >= IMIN) {
+      // D'abord la référence à 5 m : sans elle (site non photographié), on ne demande pas l'image fine.
+      const ref = acquire('i', IREF, this.x >> (this.l - IREF), this.y >> (this.l - IREF));
+      this.res[4] = ref;
+      const il = Math.min(this.l, IMAX);
+      this.res[5] = null;
+      this.hiPromise = ref.promise.then(r => {
+        if (!r.tex || this.gen !== gen || this.state !== LOADING) return null;
+        const e = acquire('i', il, this.x >> (this.l - il), this.y >> (this.l - il));
+        this.res[5] = e;
+        return e.promise;
+      });
+    }
+    const jobs = this.res.map(e => e && e.promise);
+    if (this.hiPromise) jobs.push(this.hiPromise);
+    const nr = jobs.length;
     if (this.l > HL) jobs.push(loadHi(this.x >> (this.l - HL), this.y >> (this.l - HL)));
     // Relief fin : son absence (R2 injoignable, case manquante) ne bloque pas la tuile.
     const fl = Math.min(this.l, FL1), nf = this.l >= FL0 && !fineOff() ? jobs.length : -1;
@@ -588,6 +631,8 @@ class Node {
         ...shared, tColor: { value: this.res[0].tex }, tNorm: { value: this.res[1].tex },
         ...hemi[this.x >> this.l], uWx: { value: xf(0) },
         tK: { value: this.res[2]?.tex || blank }, tK0: { value: this.res[3]?.tex || blank },
+        tI: { value: this.res[5]?.tex || blank }, tI0: { value: this.res[4]?.tex || blank },
+        uIx: { value: xf(IMAX) }, uI0x: { value: xf(IREF) }, uI: { value: this.res[4]?.tex && this.res[5]?.tex ? 1 : 0 },
         uKx: { value: xf(KMAX) }, uK0x: { value: xf(KREF) }, uK: { value: this.res[2]?.tex && this.res[3]?.tex ? 1 : 0 },
         tFine: { value: fn ? fineTexture(fn) : blank }, uFx: { value: xf(FL1) }, uFine: { value: fn ? 1 : 0 },
         uCx: { value: xf(CMAX) }, uNx: { value: xf(NMAX) }, uSmooth: { value: this.l > NMAX ? 1 : 0 }, uSkirt: { value: skirtLen },
@@ -607,7 +652,8 @@ class Node {
     this.gen = (this.gen || 0) + 1;
     if (this.children) { for (const c of this.children) c.dispose(); this.children = null; }
     if (this.mesh) { scene.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh = null; }
-    if (this.res) { this.res.forEach(release); this.res = null; }
+    if (this.res) { this.res.forEach(e => e && release(e)); this.res = null; }
+    this.hiPromise = null;
     if (this.fineRef) { this.fineRef.refs--; this.fineRef.last = frame; this.fineRef = null; }
     this.state = NONE; this.hi = null; this.fine = null;
   }
@@ -753,7 +799,7 @@ const view = {
   dist: 26000, distGoal: HOME.dist, tilt: 0, tiltGoal: 0, rate: 3,
   vel: new THREE.Vector2(), lat: HOME.lat, lon: HOME.lon, tiltNow: 0, onGround: true, look: false,
 };
-const MIN_DIST = 1.2, MAX_DIST = 90000, CLEAR = 0.3, ORBIT_MAX = 88 * DEG, LOOK_MAX = 155 * DEG;
+const MIN_DIST = 0.3, MAX_DIST = 90000, CLEAR = 0.06, ORBIT_MAX = 88 * DEG, LOOK_MAX = 155 * DEG;
 const qTmp = new THREE.Quaternion(), mTmp = new THREE.Matrix4();
 const autoTilt = d => 78 * DEG * (1 - smooth(Math.log10(8), Math.log10(4000), Math.log10(d)));
 
@@ -894,7 +940,7 @@ function updateCamera(dt) {
   camDist = camera.position.length(); camAgl = camDist - ground;
   camera.up.copy(vFwd).multiplyScalar(ct).addScaledVector(vUp, st);
   camera.lookAt(vT);
-  camera.near = clamp(camAgl * 0.12, 0.02, 3000);
+  camera.near = clamp(camAgl * 0.12, 0.006, 3000);
   camera.far = camDist + R * 1.2;
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
