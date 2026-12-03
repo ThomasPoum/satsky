@@ -918,6 +918,7 @@ function preload(n) {
 const caughtUp = c => { refreshFine(c); return c.state === READY && !(c.rebuild && !c.used); };
 function visit(n) {
   n.last = frame;
+  n.kidsShown = 0;                   // posé à frame seulement si cette sélection descend dans les enfants
   if (culled(n)) return;
   n.used = true;
   refreshImages(n); refreshFine(n);
