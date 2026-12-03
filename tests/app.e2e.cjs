@@ -59,26 +59,12 @@ test('la visée verrouille la cible après 2 s et affiche passage, globe et fich
   expect(errors).toEqual([]);
 });
 
-test('lâcher une cible efface ses infos et ne la reverrouille pas', async ({ page }) => {
-  await setup(page);
-  await page.click('#go');
-  await aimAt(page, HIGHEST);
-  await expect(page.locator('#bClear')).toHaveText('Lâcher', { timeout: 15_000 });
-  await expect(page.locator('#card')).toHaveClass(/show/);
-  await page.click('#bClear');
-  await expect(page.locator('#bClear')).toHaveText('Verrouiller');
-  await expect(page.locator('#card')).not.toHaveClass(/show/);
-  await page.waitForTimeout(2600);
-  await expect(page.locator('#bClear')).toHaveText('Verrouiller');
-  await expect(page.locator('#card'), 'la fiche ne revient pas toute seule').not.toHaveClass(/show/);
-});
-
-test('viser un autre satellite libère le précédent puis verrouille le nouveau', async ({ page }) => {
+test('viser un autre satellite libère le précédent puis verrouille le nouveau ; lâcher ne reverrouille pas', async ({ page }) => {
   await setup(page);
   await page.click('#go');
   expect(await page.evaluate(() => window.__satsky.sats.filter(s => s.el > 8).length), 'au moins deux satellites hauts').toBeGreaterThan(1);
   await aimAt(page, HIGHEST);
-  await expect(page.locator('#bClear')).toHaveText('Lâcher', { timeout: 6000 });
+  await expect(page.locator('#bClear')).toHaveText('Lâcher', { timeout: 15_000 });
   // enregistre, image par image, la cible verrouillée (indépendant de la vitesse de la machine)
   await page.evaluate(() => {
     const S = window.__satsky; window.__first = S.sel; window.__seq = [];
@@ -94,6 +80,13 @@ test('viser un autre satellite libère le précédent puis verrouille le nouveau
   expect(gap, 'le précédent est d\'abord libéré').toBeNull();
   expect(second, 'puis le nouveau est verrouillé').not.toBe(first);
   await expect(page.locator('#card')).toHaveClass(/show/);
+  // Lâcher : la fiche s'efface et la cible, toujours visée, n'est pas reverrouillée.
+  await page.click('#bClear');
+  await expect(page.locator('#bClear')).toHaveText('Verrouiller');
+  await expect(page.locator('#card')).not.toHaveClass(/show/);
+  await page.waitForTimeout(2600);
+  await expect(page.locator('#bClear')).toHaveText('Verrouiller');
+  await expect(page.locator('#card'), 'la fiche ne revient pas toute seule').not.toHaveClass(/show/);
 });
 
 test('un petit tremblement ne remet pas le verrouillage à zéro', async ({ page }) => {

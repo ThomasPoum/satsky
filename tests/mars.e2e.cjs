@@ -157,9 +157,10 @@ test('Mars : repères gardés au rechargement, mesure de distance au clic', asyn
 
 // Observateur au sol, à Jezero (relief à 1,6 m par point, images HiRISE à 16 cm) : se poser, regarder, marcher, repartir.
 test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ page }) => {
-  // Pas sur GitHub : sans carte graphique, il y dure des minutes et attend le relief fin d'un serveur extérieur.
-  // À lancer sur une machine avec carte graphique avant de fusionner un changement de la marche, du chargement ou du relief.
-  test.skip(!!process.env.CI, 'essai lourd, lancé à la main hors de GitHub');
+  // Essai, pas test : 8 s avec carte graphique, des minutes sans, et il attend le relief fin d'un serveur extérieur.
+  // À lancer (npm run essai:mars) sur une machine avec carte graphique avant de fusionner un changement de la marche,
+  // du chargement ou du relief.
+  test.skip(!process.env.MARS_ESSAI, 'essai lancé à la main : npm run essai:mars');
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   const saved = [{ name: 'Base Alpha', lat: 18.44, lon: 77.45 }, { name: 'Gale', lat: -4.6, lon: 137.4, note: 'gardée' }];
@@ -298,6 +299,9 @@ test('Mars : un repère modifié ne fait perdre ni changer aucun autre repère',
 
 // Vol vers le fond d'un canyon : les reliefs survolés en route ne doivent pas laisser la caméra perchée à l'arrivée.
 test('Mars : un vol vers Valles Marineris arrive près du sol', async ({ page }) => {
+  // Essai, comme le précédent : il attend les reliefs d'un serveur extérieur. À lancer avec lui (npm run essai:mars)
+  // avant de fusionner un changement du vol, du chargement ou du relief.
+  test.skip(!process.env.MARS_ESSAI, 'essai lancé à la main : npm run essai:mars');
   await page.goto('/mars/index.html');
   await page.waitForFunction(() => window.mars && window.mars.ready, null, { timeout: 60_000 });
   await page.evaluate(() => { const m = window.mars; m.sun.speed = 0; m.flyTo(-13.8, -59.2, 0.5, false, 1); });
