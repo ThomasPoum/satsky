@@ -58,20 +58,40 @@ function netNext(q) {
   }
   return q.splice(best, 1)[0];
 }
+/** Un signal qui s'arrête dès que l'un des deux s'arrête : l'échéance, ou l'abandon par la tuile. */
+function eitherSignal(a, b) {
+  if (!a || !b) return a || b;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([a, b]);
+  const c = new AbortController();
+  for (const s of [a, b]) { if (s.aborted) c.abort(s.reason); else s.addEventListener('abort', () => c.abort(s.reason), { once: true }); }
+  return c.signal;
+}
+// Un refus du réseau (r2.dev au-delà de son débit répond 429 sans en-tête CORS : le navigateur n'y voit qu'une erreur)
+// met la file de ce serveur en pause : 2 s, puis 4, 8… au plus 30 s. Une réponse reçue remet la pause à zéro.
 function netPump(pool) {
+  const now = performance.now();
+  if (pool.until > now) {
+    if (!pool.timer) pool.timer = setTimeout(() => { pool.timer = 0; netPump(pool); }, pool.until - now);
+    return;
+  }
   while (pool.busy < NET_MAX && pool.queue.length) {
     const job = netNext(pool.queue);
-    if (job.wanted && !job.wanted()) { job.reject(Object.assign(new Error('abandonnée'), { dropped: true })); continue; }
+    if ((job.wanted && !job.wanted()) || job.opts.signal?.aborted) { job.reject(Object.assign(new Error('abandonnée'), { dropped: true })); continue; }
     pool.busy++;
     (async () => {
-      const o = typeof AbortSignal.timeout === 'function' ? { ...job.opts, signal: AbortSignal.timeout(NET_TIMEOUT) } : job.opts;
-      const r = await fetch(job.url, o);
+      const t = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(NET_TIMEOUT) : null;
+      const r = await fetch(job.url, { ...job.opts, signal: eitherSignal(t, job.opts.signal) });
+      pool.pause = 0;
       return new Response(await r.arrayBuffer(), { status: r.status, statusText: r.statusText, headers: r.headers });
-    })().then(job.resolve, job.reject).finally(() => { pool.busy--; netPump(pool); });
+    })().then(job.resolve, err => {
+      if (err && err.name === 'TypeError') { pool.pause = Math.min(30000, (pool.pause || 1000) * 2); pool.until = performance.now() + pool.pause; }
+      if (job.opts.signal?.aborted) err = Object.assign(new Error('abandonnée'), { dropped: true });
+      job.reject(err);
+    }).finally(() => { pool.busy--; netPump(pool); });
   }
 }
-async function loadBitmap(url, external = false, wanted = null, at = null) {
-  const r = await (external ? netFetch(url, {}, wanted, at) : fetch(url));
+async function loadBitmap(url, external = false, wanted = null, at = null, signal = null) {
+  const r = await (external ? netFetch(url, signal ? { signal } : {}, wanted, at) : fetch(url));
   if (!r.ok) throw new Error(url + ' : ' + r.status);
   return createImageBitmap(await r.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
 }
@@ -183,6 +203,20 @@ function isleIndex(isle) {
   return isle.index;
 }
 /** Relief fin le plus détaillé pour une tuile (l, x, y) : dans un îlot, jusqu'à son niveau maxi ; sinon niveau 8. */
+/** Niveau le plus fin de relief qu'une tuile peut recevoir (îlot ou non). */
+function fineTop(l, lonW, latN, size) {
+  const isle = l > FL1 ? isleOf(lonW, latN, size) : null;
+  return Math.min(l, isle ? isle.L1 : FL1);
+}
+// Cases de relief voulues par les tuiles affichées (et toute leur chaîne de parents) : une requête en file pour une case
+// que plus personne ne veut part à la corbeille. Une case jamais inscrite ici n'est jamais abandonnée.
+const fineWant = new Map();
+const fineDroppable = new Set();
+function wantFine(keys, d) {
+  for (const k of keys) { const v = (fineWant.get(k) || 0) + d; if (v > 0) fineWant.set(k, v); else fineWant.delete(k); fineDroppable.add(k); }
+}
+const fineWanted = key => !fineDroppable.has(key) || fineWant.has(key);
+let fineGen = 0;                     // compte les arrivées de relief fin : les tuiles affichées revoient alors le leur
 async function loadFineFor(l, x, y, lonW, latN, size) {
   const isle = l > FL1 ? isleOf(lonW, latN, size) : null;
   if (isle) {
@@ -198,7 +232,7 @@ async function loadFineFor(l, x, y, lonW, latN, size) {
 async function fetchFine(L, x, y, idx) {
   if (L > FL1) {
     const e = idx.get(`${L}/${x}/${y}`);
-    const r = await netFetch(e.url, { headers: { Range: `bytes=${e.start}-${e.start + e.len - 1}` } }, null, [L, x, y]);
+    const r = await netFetch(e.url, { headers: { Range: `bytes=${e.start}-${e.start + e.len - 1}` } }, () => fineWanted(`${L}/${x}/${y}`), [L, x, y]);
     if (!r.ok) throw httpError(r);
     const bmp = await createImageBitmap(new Blob([await r.arrayBuffer()], { type: 'image/webp' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
     return { px: pixelsOf(bmp), step: e.step };
@@ -207,7 +241,7 @@ async function fetchFine(L, x, y, idx) {
   const head = await packHead(rx, ry);
   const o = 8 + 12 * (FBASE[d] + (y - ry * s) * s + (x - rx * s));
   const start = head.getUint32(o, true), len = head.getUint32(o + 4, true), step = head.getUint16(o + 8, true);
-  const r = await netFetch(`${FINE_URL}r${rx}_${ry}.bin`, { headers: { Range: `bytes=${start}-${start + len - 1}` } }, null, [L, x, y]);
+  const r = await netFetch(`${FINE_URL}r${rx}_${ry}.bin`, { headers: { Range: `bytes=${start}-${start + len - 1}` } }, () => fineWanted(`${L}/${x}/${y}`), [L, x, y]);
   if (!r.ok) throw httpError(r);
   const blob = new Blob([await r.arrayBuffer()], { type: 'image/webp' });
   const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
@@ -234,10 +268,13 @@ function loadFine(L, x, y, idx) {
     }
     const t = { h, L, x, y, tex: null, refs: 0, last: frame };
     fine.set(key, t);
-    fineStat.ok++;
+    fineStat.ok++; fineGen++;
     return t;
   })();
-  p.catch(e => { fineStat.fail++; if (!e.status) { fineStat.down++; fineStat.t = performance.now(); } if (fine.get(key) === p) fine.delete(key); });
+  p.catch(e => {
+    if (!e.dropped) { fineStat.fail++; if (!e.status) { fineStat.down++; fineStat.t = performance.now(); } }
+    if (fine.get(key) === p) fine.delete(key);
+  });
   fine.set(key, p);
   return p;
 }
@@ -548,15 +585,17 @@ const quadIndex = (() => {
 
 const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 const texCache = new Map();
+let texGen = 0;                      // compte les images reçues : les tuiles affichées revoient alors les leurs
 function acquire(kind, l, x, y) {
   const key = `${kind}/${l}/${x}_${y}`;
   let e = texCache.get(key);
   if (!e) {
-    e = { key, refs: 0, tex: null, dead: false };
+    const ext = kind === 'k' || kind === 'i';
+    e = { key, l, refs: 0, tex: null, dead: false, ctrl: ext ? new AbortController() : null };
     const url = kind === 'k' ? CTX_URL(l, x, y) : kind === 'i' ? HIRISE_URL(l, x, y) : `${DATA}${key}.webp`;
-    e.promise = loadBitmap(url, kind === 'k' || kind === 'i', () => !e.dead, [l, x, y]).then(bmp => {
+    e.promise = loadBitmap(url, ext, () => !e.dead, [l, x, y], e.ctrl && e.ctrl.signal).then(bmp => {
       if (e.dead) { bmp.close(); return e; }
-      if (kind === 'k' || kind === 'i') { e.tex = maskedTexture(bmp); return e; }
+      if (ext) { e.tex = maskedTexture(bmp); texGen++; return e; }
       const t = new THREE.Texture(bmp);
       t.flipY = false; t.generateMipmaps = true;
       t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
@@ -590,6 +629,7 @@ function maskedTexture(bmp) {
 function release(e) {
   if (--e.refs > 0) return;
   e.dead = true;
+  if (!e.tex && e.ctrl) e.ctrl.abort();          // plus personne n'en veut : coupée, en file comme en vol
   if (texCache.get(e.key) === e) texCache.delete(e.key);
   if (e.tex) e.tex.dispose();
 }
@@ -645,55 +685,27 @@ class Node {
     this.state = LOADING;
     const gen = this.gen = (this.gen || 0) + 1;      // une réponse d'un chargement abandonné ne touche pas au suivant
     const cl = Math.min(this.l, CMAX), nl = Math.min(this.l, NMAX);
-    const c = acquire('c', cl, this.x >> (this.l - cl), this.y >> (this.l - cl));
-    const n = acquire('n', nl, this.x >> (this.l - nl), this.y >> (this.l - nl));
-    this.res = [c, n];
-    if (this.l >= KMIN) {
-      const kl = Math.min(this.l, KMAX);
-      this.res.push(acquire('k', kl, this.x >> (this.l - kl), this.y >> (this.l - kl)), acquire('k', KREF, this.x >> (this.l - KREF), this.y >> (this.l - KREF)));
-    }
-    if (this.l >= IMIN) {
-      // D'abord la référence à 5 m : sans elle (site non photographié), on ne demande pas l'image fine.
-      const ref = acquire('i', IREF, this.x >> (this.l - IREF), this.y >> (this.l - IREF));
-      this.res[4] = ref;
-      const il = Math.min(this.l, IMAX);
-      this.res[5] = null;
-      this.hiPromise = ref.promise.then(r => {
-        if (!r.tex || this.gen !== gen || this.state !== LOADING) return null;
-        const e = acquire('i', il, this.x >> (this.l - il), this.y >> (this.l - il));
-        this.res[5] = e;
-        return e.promise;
-      });
-    }
-    const jobs = this.res.map(e => e && e.promise);
-    if (this.hiPromise) jobs.push(this.hiPromise);
-    const nr = jobs.length;
+    this.res = [acquire('c', cl, this.x >> (this.l - cl), this.y >> (this.l - cl)), acquire('n', nl, this.x >> (this.l - nl), this.y >> (this.l - nl))];
+    // Seules les données embarquées (servies avec la page, en quelques millisecondes) retiennent la tuile. Les images
+    // CTX et HiRISE et le relief fin viennent après, quand elle est affichée (wantNet) ; d'ici là, elle reprend ceux de
+    // ses ancêtres (refreshImages, bestFine) : jamais moins nette que son parent.
+    const jobs = this.res.map(e => e.promise);
     if (this.l > HL) jobs.push(loadHi(this.x >> (this.l - HL), this.y >> (this.l - HL)));
-    // Relief fin : son absence (R2 injoignable, case manquante) ne bloque pas la tuile.
-    const nf = this.l >= FL0 && !fineOff() ? jobs.length : -1;
-    if (nf >= 0) jobs.push(loadFineFor(this.l, this.x, this.y, this.lonW, this.latN, this.size).catch(() => null));
     Promise.all(jobs).then(r => {
       if (this.gen !== gen || this.state !== LOADING) return;
-      this.hi = this.l > HL ? r[nr] : null;
-      this.fine = nf >= 0 ? r[nf] : null;
-      // Relief fin demandé mais pas reçu (R2 a refusé ou n'a pas répondu) : on le redemandera, tuile affichée.
-      this.fineRetry = nf >= 0 && !this.fine ? performance.now() + 3000 : 0;
+      this.hi = this.l > HL ? r[2] : null;
       buildQueue.push(this);
     })
       .catch(() => { if (this.gen !== gen || this.state !== LOADING) return; this.dispose(); this.retry = performance.now() + 4000; });
   }
   build() {
-    if (this.state !== LOADING) return;
+    if (this.state !== LOADING && !(this.state === READY && this.rebuild)) return;
     const n = SEG + 1, count = n * n + 4 * n;
     const pos = new Float32Array(count * 3), up = new Float32Array(count * 3), uv = new Float32Array(count * 2);
     const hh = new Float32Array(count), skirt = new Float32Array(count);
     const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL), hi = this.hi;
-    let fn = this.fine;
-    if (fn) {          // retirée du cache pendant que la tuile attendait ses images : on la reprend (ou sa copie rechargée)
-      const fk = `${fn.L}/${fn.x}/${fn.y}`, cur = fine.get(fk);
-      if (cur && !(cur instanceof Promise)) fn = cur; else if (!cur) fine.set(fk, fn);
-      fn.last = frame;
-    }
+    const fn = bestFine(this);
+    if (fn) fn.last = frame;
     let sum = 0, amp = 0, rad = 0, k = 0;
     for (let j = 0; j < n; j++) {
       const lat = this.latN - this.size * j / SEG;
@@ -723,57 +735,150 @@ class Node {
     g.setAttribute('aH', new THREE.BufferAttribute(hh, 1));
     g.setAttribute('aSkirt', new THREE.BufferAttribute(skirt, 1));
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), rad + (amp + skirtLen) * EXMAX);
-    const xf = max => { const d = Math.max(0, this.l - max), s = 1 / 2 ** d; return new THREE.Vector4(s, s, (this.x & (2 ** d - 1)) * s, (this.y & (2 ** d - 1)) * s); };
+    const xf = max => xfAt(this, Math.min(this.l, max));
     const m = new THREE.ShaderMaterial({
       vertexShader: terrainVert, fragmentShader: terrainFrag,
       uniforms: {
         ...shared, tColor: { value: this.res[0].tex }, tNorm: { value: this.res[1].tex },
         ...hemi[this.x >> this.l], uWx: { value: xf(0) },
-        tK: { value: this.res[2]?.tex || blank }, tK0: { value: this.res[3]?.tex || blank },
-        tI: { value: this.res[5]?.tex || blank }, tI0: { value: this.res[4]?.tex || blank },
-        uIx: { value: xf(IMAX) }, uI0x: { value: xf(IREF) }, uI: { value: this.res[4]?.tex && this.res[5]?.tex ? 1 : 0 },
-        uKx: { value: xf(KMAX) }, uK0x: { value: xf(KREF) }, uK: { value: this.res[2]?.tex && this.res[3]?.tex ? 1 : 0 },
+        tK: { value: blank }, tK0: { value: blank }, tI: { value: blank }, tI0: { value: blank },
+        uIx: { value: xf(IMAX) }, uI0x: { value: xf(IREF) }, uI: { value: 0 },
+        uKx: { value: xf(KMAX) }, uK0x: { value: xf(KREF) }, uK: { value: 0 },
         tFine: { value: fn ? fineTexture(fn) : blank }, uFx: { value: xf(fn ? fn.L : FL1) }, uFine: { value: fn ? 1 : 0 },
         uCx: { value: xf(CMAX) }, uNx: { value: xf(NMAX) }, uSmooth: { value: this.l > NMAX ? 1 : 0 }, uSkirt: { value: skirtLen },
       },
     });
+    const old = this.mesh;
     this.mesh = new THREE.Mesh(g, m);
     this.mesh.position.copy(this.center);
-    this.mesh.visible = false;
+    this.mesh.visible = old ? old.visible : false;
     this.mesh.matrixAutoUpdate = false; this.mesh.updateMatrix();
     scene.add(this.mesh);
+    if (old) { scene.remove(old); old.geometry.dispose(); old.material.dispose(); }
+    if (fn) fn.refs++;
+    if (this.fineRef) { this.fineRef.refs--; this.fineRef.last = frame; }
+    this.fineRef = fn;
     this.hi = null;
-    if (fn) { fn.refs++; this.fineRef = fn; }
-    this.fine = null;
+    this.rebuild = false;
     this.state = READY;
-  }
-  /** Le relief fin arrive après coup : la tuile est reconstruite avec lui, en gardant ses images. */
-  retryFine() {
-    this.fineRetry = 0;
-    const gen = this.gen;
-    loadFineFor(this.l, this.x, this.y, this.lonW, this.latN, this.size).then(f => {
-      if (this.gen !== gen || this.state !== READY) return;
-      scene.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh = null;
-      if (this.fineRef) { this.fineRef.refs--; this.fineRef = null; }
-      const i = shown.indexOf(this);
-      if (i >= 0) shown.splice(i, 1);
-      this.fine = f; this.state = LOADING;
-      this.build();
-    }).catch(() => {
-      // Quatre essais au plus, de plus en plus espacés : un relief absent du serveur ne fait pas tourner la boucle.
-      this.fineTries = (this.fineTries || 0) + 1;
-      if (this.gen === gen && this.fineTries < 4) this.fineRetry = performance.now() + 6000 * this.fineTries;
-    });
+    applyImages(this);
   }
   dispose() {
     this.gen = (this.gen || 0) + 1;
     if (this.children) { for (const c of this.children) c.dispose(); this.children = null; }
     if (this.mesh) { scene.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh = null; }
     if (this.res) { this.res.forEach(e => e && release(e)); this.res = null; }
-    this.hiPromise = null;
+    dropNet(this);
+    if (this.img) { for (const k in this.img) if (this.img[k]) release(this.img[k]); this.img = null; }
     if (this.fineRef) { this.fineRef.refs--; this.fineRef.last = frame; this.fineRef = null; }
-    this.state = NONE; this.hi = null; this.fine = null; this.grid = null;
+    this.state = NONE; this.hi = null; this.grid = null; this.rebuild = false; this.used = false; this.texGen = this.fineGen = -1;
   }
+}
+
+/* ───────────── Données lointaines d'une tuile : demandées une fois affichée, branchées à leur arrivée ───────────── */
+
+/** Échelle et décalage de la tuile n dans une image (ou un relief) de niveau L ≤ n.l. */
+function xfAt(n, L) {
+  const d = n.l - L, s = 1 / 2 ** d;
+  return new THREE.Vector4(s, s, (n.x & (2 ** d - 1)) * s, (n.y & (2 ** d - 1)) * s);
+}
+const texAt = (n, kind, L) => { const e = texCache.get(`${kind}/${L}/${n.x >> (n.l - L)}_${n.y >> (n.l - L)}`); return e && e.tex ? e : null; };
+/** L'image la plus fine déjà reçue pour la tuile, entre les niveaux top et bottom : la sienne ou celle d'un ancêtre. */
+function bestTex(n, kind, top, bottom) {
+  for (let L = top; L >= bottom; L--) { const e = texAt(n, kind, L); if (e) return e; }
+  return null;
+}
+/** Le relief fin le plus fin déjà reçu qui couvre la tuile : le sien ou celui d'un ancêtre. */
+function bestFine(n) {
+  if (n.l < FL0) return null;
+  for (let L = fineTop(n.l, n.lonW, n.latN, n.size); L >= FL0; L--) {
+    const t = fine.get(`${L}/${n.x >> (n.l - L)}/${n.y >> (n.l - L)}`);
+    if (t && !(t instanceof Promise)) return t;
+  }
+  return null;
+}
+/** La tuile tient (compte de références) les images qu'elle montre. */
+function hold(n, slot, e) {
+  const cur = n.img[slot];
+  if (cur === e) return false;
+  if (e) e.refs++;
+  if (cur) release(cur);
+  n.img[slot] = e;
+  return true;
+}
+/** Une image de plus est arrivée quelque part : la tuile prend la plus fine qui la couvre, si elle a changé. */
+function refreshImages(n) {
+  if (n.texGen === texGen) return;
+  n.texGen = texGen;
+  if (!n.img) n.img = { k: null, k0: null, i: null, i0: null };
+  let ch = false;
+  if (n.l >= KMIN) {
+    const k = bestTex(n, 'k', Math.min(n.l, KMAX), KMIN), k0 = k && texAt(n, 'k', KREF);
+    ch = hold(n, 'k', k0 ? k : null) || ch; ch = hold(n, 'k0', k0 || null) || ch;
+  }
+  if (n.l >= IMIN) {
+    const i = bestTex(n, 'i', Math.min(n.l, IMAX), IMIN), i0 = i && texAt(n, 'i', IREF);
+    ch = hold(n, 'i', i0 ? i : null) || ch; ch = hold(n, 'i0', i0 || null) || ch;
+  }
+  if (ch) applyImages(n);
+}
+function applyImages(n) {
+  if (!n.mesh || !n.img) return;
+  const u = n.mesh.material.uniforms, { k, k0, i, i0 } = n.img;
+  u.tK.value = k ? k.tex : blank; u.tK0.value = k0 ? k0.tex : blank; u.uK.value = k && k0 ? 1 : 0;
+  if (k) u.uKx.value = xfAt(n, k.l);
+  u.tI.value = i ? i.tex : blank; u.tI0.value = i0 ? i0.tex : blank; u.uI.value = i && i0 ? 1 : 0;
+  if (i) u.uIx.value = xfAt(n, i.l);
+}
+/** Un relief plus fin est arrivé : la tuile sera refaite (sur place, l'ancienne reste affichée jusque-là). */
+function refreshFine(n) {
+  if (n.fineGen === fineGen || n.state !== READY) return;
+  n.fineGen = fineGen;
+  const f = bestFine(n);
+  if (f && (!n.fineRef || f.L > n.fineRef.L) && !n.rebuild) { n.rebuild = true; buildQueue.push(n); }
+}
+/** Tuile voulue à cette distance (affichée, ou prévue par preload) : elle demande ses propres images et son relief fin. */
+function wantNet(n) {
+  let net = n.net;
+  if (!net) {
+    net = n.net = { k: null, kc: null, k0: null, i0: null, i: null, fineKeys: null, fineBusy: false, fineDone: false, fineTries: 0, fineNext: 0 };
+    if (n.l >= KMIN) {
+      const kl = Math.min(n.l, KMAX), kc = Math.max(KMIN, kl - 4);
+      net.k = acquire('k', kl, n.x >> (n.l - kl), n.y >> (n.l - kl)); net.k0 = acquire('k', KREF, n.x >> (n.l - KREF), n.y >> (n.l - KREF));
+      // Une image quatre niveaux plus grossière couvre 256 tuiles : peu de requêtes, et un sol couvert vite en attendant.
+      if (kc < kl) net.kc = acquire('k', kc, n.x >> (n.l - kc), n.y >> (n.l - kc));
+    }
+    if (n.l >= IMIN) {
+      // D'abord la référence à 5 m : sans elle (site non photographié), on ne demande pas l'image fine.
+      net.i0 = acquire('i', IREF, n.x >> (n.l - IREF), n.y >> (n.l - IREF));
+      const il = Math.min(n.l, IMAX);
+      net.i0.promise.then(r => { if (n.net === net && r.tex) net.i = acquire('i', il, n.x >> (n.l - il), n.y >> (n.l - il)); });
+    }
+    if (n.l >= FL0) {
+      net.fineKeys = [];
+      for (let L = fineTop(n.l, n.lonW, n.latN, n.size); L >= FL0; L--) net.fineKeys.push(`${L}/${n.x >> (n.l - L)}/${n.y >> (n.l - L)}`);
+      wantFine(net.fineKeys, 1);
+    }
+  }
+  // Relief fin : une demande à la fois, quatre échecs au plus (de plus en plus espacés), tant que la tuile est affichée.
+  if (!net.fineKeys || net.fineDone || net.fineBusy || net.fineTries >= 4 || performance.now() < net.fineNext || fineOff()) return;
+  net.fineBusy = true;
+  loadFineFor(n.l, n.x, n.y, n.lonW, n.latN, n.size).then(() => { net.fineBusy = false; net.fineDone = true; }, e => {
+    net.fineBusy = false;
+    if (!e || !e.dropped) { net.fineTries++; net.fineNext = performance.now() + 3000 * net.fineTries; }
+  });
+}
+/** La tuile n'est plus affichée : ses demandes en cours sont abandonnées (ce qui est déjà reçu reste dans les caches). */
+function dropNet(n) {
+  const net = n.net;
+  if (!net) return;
+  n.net = null;
+  for (const e of [net.k, net.kc, net.k0, net.i0, net.i]) if (e) release(e);
+  if (net.fineKeys) wantFine(net.fineKeys, -1);
+}
+function dropIdle(n) {
+  if (n.net && !(n.wantedAt >= frame - 30)) dropNet(n);
+  if (n.children) for (const c of n.children) dropIdle(c);
 }
 
 const roots = [new Node(0, 0, 0), new Node(0, 1, 0)];
@@ -803,18 +908,31 @@ function kids(n) {
 function preload(n) {
   n.last = frame;
   if (n.state === NONE && !(n.retry > performance.now())) n.request();
-  if (!culled(n) && wantsSplit(n)) for (const c of kids(n)) preload(c);
+  if (culled(n)) return;
+  if (wantsSplit(n)) for (const c of kids(n)) preload(c);
+  else { n.wantedAt = frame; wantNet(n); }      // la tuile qui sera affichée : ses images partent dès maintenant
 }
+// Les enfants remplacent leur parent quand ils sont tous construits, et, la première fois, pas moins fins que lui en
+// relief (le parent reste affiché le temps de leur reconstruction). Déjà en usage, un enfant se refait sur place :
+// l'ancien maillage reste jusqu'à l'échange, et revenir au parent ferait sauter tout le sol à un niveau plus grossier.
+const caughtUp = c => { refreshFine(c); return c.state === READY && !(c.rebuild && !c.used); };
 function visit(n) {
   n.last = frame;
+  n.kidsShown = 0;                   // posé à frame seulement si cette sélection descend dans les enfants
   if (culled(n)) return;
-  if (wantsSplit(n)) {
+  n.used = true;
+  refreshImages(n); refreshFine(n);
+  const split = wantsSplit(n);
+  if (split) {
     const ch = kids(n);
-    if (ch.every(c => c.state === READY)) { for (const c of ch) visit(c); return; }
+    if (ch.every(caughtUp)) { n.kidsShown = frame; for (const c of ch) visit(c); return; }
     for (const c of ch) preload(c);
   }
   n.mesh.visible = true; shown.push(n);
-  if (n.fineRetry && performance.now() > n.fineRetry && !fineOff()) n.retryFine();
+  if (n.lastShown !== frame - 1) n.shownSince = frame;
+  n.lastShown = frame;
+  // Ses propres images et son relief : si c'est la tuile voulue à cette distance, ou si ses enfants tardent.
+  if (!split || frame - n.shownSince > 30) { n.wantedAt = frame; wantNet(n); }
 }
 function prune(n) {
   if (!n.children) return;
@@ -828,7 +946,9 @@ function shownNode(lat, lon) {
   lon = wrap180(lon);
   let n = roots[lon < 0 ? 0 : 1];
   const inside = c => lat <= c.latN && lat >= c.latN - c.size && lon >= c.lonW && lon <= c.lonW + c.size;
-  while (n.children && n.children.every(c => c.state === READY) && wantsSplit(n)) {
+  // Exactement ce que la dernière sélection a montré (visit) : un parent gardé le temps qu'un enfant se refasse reste
+  // le sol, pour la marche comme pour la visée.
+  while (n.children && n.kidsShown >= frame - 1 && n.children.every(c => c.state === READY && c.grid)) {
     const c = n.children.find(inside);
     if (!c) break;
     n = c;
@@ -868,7 +988,14 @@ function selectTiles() {
   horizon = Math.acos(Math.min(1, rMin / camDist)) + Math.acos(rMin / (R + 22 * ex));
   tmpV2.copy(camera.position).normalize();
   for (const r of roots) visit(r);
-  for (const t0 = performance.now(); buildQueue.length && performance.now() - t0 < 7;) buildQueue.shift().build();
+  if (buildQueue.length > 1) {        // le plus proche d'abord, comme la file réseau
+    for (const n of buildQueue) n.bk = netNear([n.l, n.x, n.y]);
+    buildQueue.sort((a, b) => a.bk - b.bk);
+  }
+  let bi = 0;
+  for (const t0 = performance.now(); bi < buildQueue.length && performance.now() - t0 < 7;) buildQueue[bi++].build();
+  if (bi) buildQueue.splice(0, bi);
+  if (frame % 30 === 0) for (const r of roots) dropIdle(r);
   if (frame % 120 === 0) {
     for (const r of roots) prune(r);
     pruneFine();
