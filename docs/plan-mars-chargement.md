@@ -103,7 +103,19 @@ Budget : 30 s pour toute la suite, 27 s aujourd'hui. Je n'ajoute pas de test.
 - Le test « sans relief fin ni images CTX, repli sur les données embarquées » laisse désormais Esri **sans réponse** (R2 reste coupé, pour garder la vérification de `fineOff`), et demande le niveau 6 en moins de 10 s au lieu de 60. Faute qu'il attrape : une tuile qui attend de nouveau les images pour s'afficher. Vérifié : il échoue sur le code de `main` (10,5 s), passe en 0,5 s avec le changement.
 - Les autres tests restent.
 
-## Mesures après
+## Mesures après (758e111)
+
+| Site | 3 s | 10 s | 30 s | Esri : requêtes / annulées | R2 : requêtes / refusées |
+|---|---|---|---|---|---|
+| Valles | 17 | 17 | 17 | 339 / 63 | 215 / 0 |
+| Gale | 17 | 17 | 17 | 556 / 78 | 256 / 0 |
+| Jezero | 17 | 17 | 17 | 605 / 81 | 522 / 0 |
+
+- À 3 s, le sol est là partout (relief embarqué, image CTX grossière), au lieu d'un écran vide ou noir. À 10 s, les images fines couvrent l'essentiel du sol proche.
+- Relief fin sous la caméra à Jezero : niveau 14 à 3 s, 15 (1,6 m) à 10 s.
+- Captures : `origine-*` (9a05aed), `avant-*` (main, cb85cae), `apres-*`, chacune à 3, 10 et 30 s.
+
+## Méthode de mesure
 
 Mêmes sites, mêmes moments (3, 10, 30 s), même script, captures dans `docs/captures-mars-chargement/` (`avant-*`, `apres-*`, et `origine-*` pour 9a05aed).
 En plus de `levels()`, je relève le niveau de la tuile sous la caméra, son relief fin et ses images, et les requêtes par service.
