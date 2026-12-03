@@ -195,6 +195,7 @@ test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ p
   }
   const ms = await page.evaluate(() => { const m = window.mars, [a, b] = m.measure; return { n: m.measure.length, d: m.gcKm(a.lat, a.lon, b.lat, b.lon) * 1000, on: m.measure.every(p => m.onScreen(p.lat, p.lon)) }; });
   expect(ms.n).toBe(2); expect(ms.d).toBeGreaterThan(0.2); expect(ms.d).toBeLessThan(200); expect(ms.on).toBe(true);
+  expect(await page.evaluate(() => window.mars.walk.dest)).toBe(null);      // avec un outil ouvert, toucher le sol ne fait pas marcher
   await page.evaluate(() => { window.mars.measure.length = 0; window.mars.setTool(null); });
   const pos = () => page.evaluate(() => window.mars.camera.position.toArray());
   const dir = () => page.evaluate(() => window.mars.camera.getWorldDirection(new window.mars.camera.position.constructor()).toArray());
@@ -220,6 +221,25 @@ test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ p
     expect(moved).toBeGreaterThan(0.1); expect(moved / (c1 - c0)).toBeGreaterThan(1); expect(moved / (c1 - c0)).toBeLessThan(2);
     expect(await page.evaluate(() => window.mars.agl * 1000)).toBeCloseTo(1.8, 0);
   }
+
+  // Toucher le sol (clic court, sans outil) : on y va. Les durées se lisent sur le temps de la page (walk.last.t), jamais sur
+  // l'horloge réelle. Loin, c'est rapide ; un clavier qui reprend arrête le trajet. Près, on marche jusqu'au point touché.
+  const far = await page.evaluate(() => { const m = window.mars, w = m.walk, p = w.up.clone().multiplyScalar(w.eye).addScaledVector(w.fwd, 1);
+    const la = Math.asin(p.y / p.length()) * 180 / Math.PI, lo = Math.atan2(-p.z, p.x) * 180 / Math.PI; m.walkTo(la, lo); return m.camera.position.toArray(); });
+  await page.waitForFunction(() => window.mars.walk.dest && window.mars.walk.dest.t > 0.5, null, { timeout: 10_000 });
+  await page.keyboard.press('s');
+  expect(await page.evaluate(() => window.mars.walk.dest)).toBe(null);
+  expect(flat(far, await pos()) * 1000).toBeGreaterThan(30);   // à pied, ce serait 1,5 m
+  await page.evaluate(() => { window.mars.walk.pitch = -0.8; return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });   // regard vers le sol : le point touché au centre est à 1,7 m
+  const a = await pos();
+  await page.mouse.click(vp.width / 2, vp.height / 2);
+  const goal = await page.evaluate(() => { const d = window.mars.walk.dest; return d && d.d0 * 1000; });
+  expect(goal).toBeGreaterThan(1); expect(goal).toBeLessThan(3);
+  await page.waitForFunction(() => window.mars.walk.last && !window.mars.walk.dest, null, { timeout: 15_000 });
+  const trip = await page.evaluate(() => window.mars.walk.last);
+  expect(flat(a, await pos()) * 1000).toBeCloseTo(goal, 0);
+  expect(trip.d * 1000 / trip.t).toBeGreaterThan(1); expect(trip.d * 1000 / trip.t).toBeLessThan(1.6);   // le pas de marche
+  expect(await page.evaluate(() => window.mars.agl * 1000)).toBeCloseTo(1.8, 0);
 
   // Repartir : retour à la vue orbitale au-dessus du point, avec l'exagération d'avant.
   await page.getByRole('button', { name: 'Repartir' }).click();

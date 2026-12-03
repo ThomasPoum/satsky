@@ -1071,7 +1071,8 @@ function flyByKeys(dt) {
 
 /* ───────────── Observateur au sol ─────────────
    On désigne un point, la caméra y descend (2 s) et se pose à 1,8 m, à l'horizontale, cap conservé. Au sol, le relief
-   est à ×1 ; glisser fait regarder autour, WASD / flèches / joystick font marcher. « Repartir » remonte en orbite.
+   est à ×1 ; glisser fait regarder autour, WASD / flèches / joystick font marcher, et toucher le sol y emmène (walkTo).
+   « Repartir » remonte en orbite.
    La verticale et le cap sont des vecteurs : la marche reste juste près des pôles. Le pivot orbital (view) n'est pas
    touché pendant ce temps : on le replace au-dessus du point en repartant. */
 
@@ -1079,6 +1080,8 @@ const EYE = 0.0018, WALK_SPEED = 0.0015, TRANS_S = 2, UP_DIST = 20, PITCH_MAX = 
 const walk = {
   on: false, trans: null, h: EYE, up: new THREE.Vector3(0, 1, 0), fwd: new THREE.Vector3(0, 0, -1), pitch: 0, eye: R,
   prevEx: 3, joy: new THREE.Vector2(),
+  dest: null,              // trajet vers un point touché : { to (verticale d'arrivée), d0 (km), t (s), steer }
+  last: null,              // dernier trajet achevé : { d (km parcourus), t (s) }, pour les tests
 };
 const wP = new THREE.Vector3(), wL = new THREE.Vector3(), wR = new THREE.Vector3(), wU = new THREE.Vector3(), wQ = new THREE.Quaternion();
 const groundUnder = (v, ex) => groundR(latOf(v), lonOf(v), ex);
@@ -1106,7 +1109,7 @@ function land(lat, lon) {
   if (wL.lengthSq() < 1e-6) wL.set(1, 0, 0);
   walk.up.copy(up); walk.fwd.copy(wL).normalize(); walk.pitch = 0;
   walk.trans = { kind: 'down', t: 0, from: camera.position.clone(), fromQ: camera.quaternion.clone(), fromEx: shared.uEx.value };
-  walk.on = true; walk.joy.set(0, 0); keys.clear(); view.vel.set(0, 0);
+  walk.on = true; walk.joy.set(0, 0); walk.dest = null; keys.clear(); view.vel.set(0, 0);
   syncGround();
 }
 /** Le pivot orbital au-dessus de l'endroit où l'on est, cap conservé, à UP_DIST km et à l'exagération ex. */
@@ -1127,19 +1130,20 @@ function leaveGround() {
   if (!walk.on || walk.trans?.kind === 'up') return;
   orbitAbove(walk.prevEx);
   walk.trans = { kind: 'up', t: 0, from: camera.position.clone(), fromQ: camera.quaternion.clone(), fromEx: shared.uEx.value };
-  walk.joy.set(0, 0); keys.clear();
+  walk.joy.set(0, 0); walk.dest = null; keys.clear();
   syncGround();
 }
 /** Quitte le sol tout de suite (un vol commence). */
 function dropGround() {
   orbitAbove(walk.prevEx);
-  walk.on = false; walk.trans = null; walk.joy.set(0, 0);
+  walk.on = false; walk.trans = null; walk.joy.set(0, 0); walk.dest = null;
   setEx(walk.prevEx);
   syncGround();
 }
 /** Regarder autour au sol : dx vers la droite, dy vers le bas, en radians. */
 function walkLook(dx, dy) {
   if (!walk.on || walk.trans) return;
+  if (walk.dest) walk.dest.steer = false;          // on regarde ailleurs en chemin : le cap n'est plus ramené vers le but
   walk.fwd.applyAxisAngle(walk.up, -dx).normalize();
   walk.pitch = clamp(walk.pitch - dy, -PITCH_MAX, PITCH_MAX);
 }
@@ -1148,7 +1152,8 @@ function walkByInput(dt) {
   let f = has('KeyW') + has('ArrowUp') - has('KeyS') - has('ArrowDown') + walk.joy.y;
   let r = has('KeyD') + has('ArrowRight') - has('KeyA') - has('ArrowLeft') + walk.joy.x;
   const len = Math.hypot(f, r);
-  if (len < 1e-3) return;
+  if (len < 1e-3) return walkToward(dt);
+  walk.dest = null;                                                  // clavier ou joystick : le trajet touché s'arrête
   if (len > 1) { f /= len; r /= len; }
   const fast = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 4 : 1;
   const step = WALK_SPEED * fast * dt * Math.min(len, 1);
@@ -1158,6 +1163,35 @@ function walkByInput(dt) {
   wQ.setFromAxisAngle(wP, step / walk.eye);
   walk.up.applyQuaternion(wQ).normalize();
   walk.fwd.applyQuaternion(wQ).addScaledVector(walk.up, -walk.up.dot(walk.fwd)).normalize();
+}
+/** Aller au point (lat, lon) touché au sol. */
+function walkTo(lat, lon) {
+  const to = dirOf(lat, lon), d0 = walk.up.angleTo(to) * walk.eye;
+  walk.dest = d0 > 0.0003 ? { to, d0, t: 0, steer: true } : null;
+}
+/* Vitesse du trajet : la marche (1,5 m/s) jusqu'à 5 m ; au-delà, de plus en plus vite, la distance restante
+   fondant d’environ 70 % par seconde (1 km en 7 s environ, 20 km en 9 s), et l'on ralentit en arrivant. Départ en 0,4 s. */
+const ARRIVE = 0.0002;
+function walkToward(dt) {
+  const d = walk.dest;
+  if (!d) return;
+  d.t += dt;
+  const rem = walk.up.angleTo(d.to) * walk.eye;
+  const k = 1.2 * clamp((d.d0 - 0.005) / 0.025, 0, 1);
+  const v = Math.max(WALK_SPEED, rem * k) * Math.min(1, 0.3 + d.t / 0.4);
+  const step = Math.min(v * dt, rem);
+  wP.copy(walk.up).cross(d.to);
+  if (wP.lengthSq() > 1e-20) {
+    wQ.setFromAxisAngle(wP.normalize(), step / walk.eye);
+    walk.up.applyQuaternion(wQ).normalize();
+    walk.fwd.applyQuaternion(wQ);
+  }
+  if (d.steer && rem > ARRIVE) {                                     // le cap se tourne vers le but
+    wL.copy(d.to).addScaledVector(walk.up, -walk.up.dot(d.to));
+    if (wL.lengthSq() > 1e-20) walk.fwd.lerp(wL.normalize(), 1 - Math.exp(-dt * 6));
+  }
+  walk.fwd.addScaledVector(walk.up, -walk.up.dot(walk.fwd)).normalize();
+  if (rem - step <= ARRIVE) { walk.last = { d: d.d0, t: d.t }; walk.dest = null; }
 }
 const tP = new THREE.Vector3(), tQ = new THREE.Quaternion();
 /** Caméra en mode sol : transition (descente ou remontée) ou marche. */
@@ -1358,6 +1392,7 @@ function pointerEnd(e) {
     if (pin) { goPin(pin); lastTap = 0; return; }
     const l = labelAt(x, y);
     if (l) { l.go(); lastTap = 0; return; }
+    if (walk.on) { if (!walk.trans) { const g = groundAt(e.clientX, e.clientY); if (g) walkTo(g.lat, g.lon); } return; }   // au sol : y aller
   }
   if (e.type === 'pointerup' && e.pointerType !== 'mouse' && moved < 12 && !pointers.size && !walk.on) {
     if (now - lastTap < 320 && Math.hypot(e.clientX - tapX, e.clientY - tapY) < 30) { goTo(e.clientX, e.clientY); lastTap = 0; }
@@ -1385,6 +1420,7 @@ addEventListener('keydown', e => {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement && e.code === 'Space' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (FLY_KEYS.has(e.code)) {
     if (!walk.on && !keys.has(e.code) && !e.code.startsWith('Shift') && !e.code.startsWith('Arrow') && !keys.size) anchor();
+    if (walk.on && !e.code.startsWith('Shift')) walk.dest = null;   // une touche de marche arrête le trajet touché, même brève
     keys.add(e.code); e.preventDefault();
   } else if (walk.on) return;
   else if (e.key === '+' || e.key === '=') { view.distGoal = Math.max(MIN_DIST, view.distGoal * 0.8); userMoved(); }
@@ -1855,4 +1891,4 @@ function tileUnder() {                 // la tuile dessinée sous la caméra : n
   return n && { l: n.l, fine: n.fineRef ? n.fineRef.L : null, ctx: u.uK.value, hirise: u.uI.value };
 }
 const onScreen = (lat, lon) => project(lat, lon, innerWidth, innerHeight, [0, 0]);   // le point serait-il dessiné ?
-window.mars = { walk, land, leaveGround, walkLook, tileUnder, groundR, onScreen, probe, fine: fineStat, pins, measure, gcKm, setTool, get tool() { return tool; }, setTerra, anchor, lookAround, keys, get alt() { return camDist - R; }, levels: () => shown.reduce((a, n) => (a[n.l] = (a[n.l] || 0) + 1, a), {}), view, sun, stats, heightAt, sampleLow, flyTo, shared, camera, get agl() { return camAgl; }, get clock() { return simT; }, get ready() { return running; } };
+window.mars = { walk, land, leaveGround, walkLook, walkTo, tileUnder, groundR, onScreen, probe, fine: fineStat, pins, measure, gcKm, setTool, get tool() { return tool; }, setTerra, anchor, lookAround, keys, get alt() { return camDist - R; }, levels: () => shown.reduce((a, n) => (a[n.l] = (a[n.l] || 0) + 1, a), {}), view, sun, stats, heightAt, sampleLow, flyTo, shared, camera, get agl() { return camAgl; }, get clock() { return simT; }, get ready() { return running; } };
