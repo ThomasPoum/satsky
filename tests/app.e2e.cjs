@@ -48,7 +48,7 @@ test('la visée verrouille la cible après 2 s et affiche passage, globe et fich
   await page.waitForTimeout(600);
   await expect(page.locator('#card'), 'pendant la visée, pas de fiche : la vue reste dégagée').not.toHaveClass(/show/);
   await expect(page.locator('#bClear')).toHaveText('Verrouiller');
-  await expect(page.locator('#bClear')).toHaveText('Lâcher', { timeout: 4000 });
+  await expect(page.locator('#bClear')).toHaveText('Lâcher', { timeout: 15_000 });   // sans carte graphique (CI), la visée peut prendre plus de 4 s
   await expect(page.locator('#card')).toHaveClass(/locked/);
   await expect(page.locator('#cGlobe')).toBeVisible();
   await expect(page.locator('#cPass')).toContainText(/couche|Monte|Redescend|horizon/);
@@ -63,7 +63,7 @@ test('lâcher une cible efface ses infos et ne la reverrouille pas', async ({ pa
   await setup(page);
   await page.click('#go');
   await aimAt(page, HIGHEST);
-  await expect(page.locator('#bClear')).toHaveText('Lâcher', { timeout: 4000 });
+  await expect(page.locator('#bClear')).toHaveText('Lâcher', { timeout: 15_000 });
   await expect(page.locator('#card')).toHaveClass(/show/);
   await page.click('#bClear');
   await expect(page.locator('#bClear')).toHaveText('Verrouiller');

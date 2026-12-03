@@ -157,7 +157,9 @@ test('Mars : repères gardés au rechargement, mesure de distance au clic', asyn
 
 // Observateur au sol, à Jezero (relief à 1,6 m par point, images HiRISE à 16 cm) : se poser, regarder, marcher, repartir.
 test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ page }) => {
-  test.setTimeout(180_000);              // sans carte graphique (CI), le rendu est des dizaines de fois plus lent
+  // Pas sur GitHub : sans carte graphique, il y dure des minutes et attend le relief fin d'un serveur extérieur.
+  // À lancer sur une machine avec carte graphique avant de fusionner un changement de la marche, du chargement ou du relief.
+  test.skip(!!process.env.CI, 'essai lourd, lancé à la main hors de GitHub');
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   const saved = [{ name: 'Base Alpha', lat: 18.44, lon: 77.45 }, { name: 'Gale', lat: -4.6, lon: 137.4, note: 'gardée' }];
