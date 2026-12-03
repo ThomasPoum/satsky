@@ -2,6 +2,12 @@ const { test, expect } = require('@playwright/test');
 
 // Mars en 3D : la page charge ses tuiles locales, affiche la planète et répond au zoom.
 test.setTimeout(300_000);
+// Sur GitHub, pas de serveurs extérieurs (relief fin sur R2, images chez Esri) : sans carte graphique, leurs tuiles
+// arrivent au milieu d'un geste et rendent les tests instables. La page se replie sur ses données embarquées.
+// Sur une machine avec carte graphique, les vrais serveurs restent branchés.
+test.beforeEach(async ({ page }) => {
+  if (process.env.CI) await page.route(/r2\.dev|astro\.arcgis\.com/, r => r.abort('internetdisconnected'));
+});
 
 test('Mars : globe affiché, altitudes MOLA exactes, descente au zoom', async ({ page }) => {
   const errors = [];
