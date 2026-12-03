@@ -8,8 +8,13 @@ test.setTimeout(300_000);
 test.beforeEach(async ({ page }) => {
   if (process.env.CI) await page.route(/r2\.dev|astro\.arcgis\.com/, r => r.abort('internetdisconnected'));
 });
+// Les tests qui dessinent Mars en détail ne tournent pas sur GitHub : sans carte graphique, ils y prennent des minutes
+// et échouent par moments. Ils tournent sur une machine avec carte graphique (npm run test:e2e) avant chaque fusion.
+// Sur GitHub restent le menu et les repères, qui ne doivent jamais se perdre.
+const drawsMars = () => test.skip(!!process.env.CI, 'dessine Mars en détail : lancé sur une machine avec carte graphique');
 
 test('Mars : globe affiché, altitudes MOLA exactes, descente au zoom', async ({ page }) => {
+  drawsMars();
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto('/mars/index.html');
@@ -37,6 +42,7 @@ test('Mars : globe affiché, altitudes MOLA exactes, descente au zoom', async ({
 });
 
 test('Mars : se déplacer garde l’altitude, terraformation, clic sur un nom', async ({ page }) => {
+  drawsMars();
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   await page.goto('/mars/index.html');
@@ -323,6 +329,7 @@ test('Mars : un vol vers Valles Marineris arrive près du sol', async ({ page })
 // Sources externes injoignables : R2 (relief fin) refuse, Esri (images CTX) ne répond jamais. La page garde le relief
 // et les images embarqués, sans erreur, et descend au zoom sans attendre les images (l'échéance réseau est de 15 s).
 test('Mars : sans relief fin ni images CTX, repli sur les données embarquées', async ({ page }) => {
+  drawsMars();
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   await page.route(/r2\.dev/, r => r.abort('internetdisconnected'));
