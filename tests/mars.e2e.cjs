@@ -130,3 +130,25 @@ test('Mars : repères gardés au rechargement, mesure de distance au clic', asyn
   expect(await page.evaluate(() => window.mars.pins.map(p => p.name))).toEqual(['Base Alpha', 'Repère 2']);
   expect(errors).toEqual([]);
 });
+
+// Les repères déjà enregistrés par les utilisateurs (format stocké : [{ name, lat, lon }]) doivent survivre à toute
+// mise à jour de la page : relus tels quels, affichés à l'écran, et jamais effacés du stockage.
+test('Mars : les repères enregistrés avant une mise à jour sont conservés et affichés', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  const saved = [{ name: 'Base Alpha', lat: 18.44, lon: 77.45 }, { name: 'Repère 2', lat: -4.6, lon: 137.4 }, { name: 'Olympus', lat: 18.65, lon: -133.8 }];
+  await page.addInitScript(s => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('satsky.mars.pins', s); sessionStorage.setItem('seeded', '1'); } }, JSON.stringify(saved));
+  await page.goto('/mars/index.html');
+  await page.waitForFunction(() => window.mars && window.mars.ready, null, { timeout: 60_000 });
+  expect(await page.evaluate(() => window.mars.pins.map(({ name, lat, lon }) => ({ name, lat, lon })))).toEqual(saved);
+  await page.getByRole('button', { name: 'Repères' }).click();
+  await expect(page.locator('#pins li')).toHaveCount(3);
+  // Vue sur Jezero : le repère y est dessiné à l'écran.
+  await page.evaluate(() => { const m = window.mars; m.sun.speed = 0; m.flyTo(18.44, 77.45, 300); m.view.rate = 60; });
+  await page.waitForFunction(() => Math.abs(window.mars.view.dist - 300) < 0.1, null, { timeout: 60_000 });
+  await expect.poll(() => page.evaluate(() => window.mars.pins[0].on), { timeout: 30_000 }).toBe(true);
+  // Rien n'a été retiré du stockage.
+  const stored = JSON.parse(await page.evaluate(() => localStorage.getItem('satsky.mars.pins')));
+  expect(stored).toEqual(saved);
+  expect(errors).toEqual([]);
+});

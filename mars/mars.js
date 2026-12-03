@@ -4,7 +4,11 @@ import * as THREE from './three.module.min.js';
 
 const R = 3389.5, DEG = Math.PI / 180;
 const SEG = 48;            // segments par côté de tuile
-const MAXL = 6;            // niveau le plus fin : 2,8° par tuile, un sommet tous les 3,4 km (la résolution de MOLA)
+const MAXL = 12;           // niveau le plus fin : 0,044° par tuile, l'image CTX à 5 m par pixel
+const KMIN = 4, KMAX = 12;  // niveaux où l'image CTX (Murray Lab, servie par Esri) affine la couleur
+const KREF = 3;             // niveau CTX de référence, à la résolution de la carte couleur (2,6 km par pixel)
+// Même découpage que nos tuiles : niveau z = 2^(z+1) x 2^z tuiles de 180/2^z degrés, origine (-180°, 90°).
+const CTX_URL = (l, x, y) => `https://astro.arcgis.com/arcgis/rest/services/OnMars/CTX/MapServer/tile/${l}/${y}/${x}`;
 const CMAX = 3, NMAX = 4;  // niveaux les plus fins des tuiles de couleur et de pentes
 const HL = 3;              // niveau des cases d'altitude détaillée
 const CPX = 512, NPX = 360, GUT = 4;
@@ -15,7 +19,7 @@ const DATA = 'data/';
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
-const wrap180 = d => ((d + 180) % 360 + 360) % 360 - 180;
+const wrap180 = d => d >= -180 && d < 180 ? d : ((d + 180) % 360 + 360) % 360 - 180;   // exact si déjà dans l'intervalle
 function dirOf(lat, lon, out = new THREE.Vector3()) {
   const c = Math.cos(lat * DEG);
   return out.set(c * Math.cos(lon * DEG), Math.sin(lat * DEG), -c * Math.sin(lon * DEG));
@@ -163,7 +167,9 @@ const terrainFrag = /* glsl */`
 precision highp float;
 precision highp int;
 ${ATMO}
-uniform sampler2D tColor, tNorm;
+uniform sampler2D tColor, tNorm, tK, tK0;
+uniform vec4 uKx, uK0x;       // échelle et décalage vers l'image CTX de la tuile, et vers celle de référence
+uniform float uK;
 uniform vec4 uCx, uNx;        // échelle (xy) et décalage (zw) vers la tuile de couleur / de pentes
 uniform float uSmooth, uPix, uSea, uWet, uTime;
 uniform sampler2D tRiver, tLake;
@@ -207,6 +213,14 @@ void main() {
   vec2 uc = (float(${GUT}) + (uCx.zw + vUv * uCx.xy) * float(${CPX})) / float(${CPX + 2 * GUT});
   vec3 albedo = texture2D(tColor, uc).rgb;
   albedo = mix(vec3(dot(albedo, vec3(0.3, 0.55, 0.15))), albedo, 0.9);
+  // Image CTX en noir et blanc : son rapport à elle-même vue à 2,6 km par pixel module la carte couleur,
+  // qui garde les teintes et les grandes nuances ; CTX n'ajoute que ce qui est plus fin qu'elle.
+  float kDet = 0.0;
+  if (uK > 0.5) {
+    float g = texture2D(tK, uKx.zw + vUv * uKx.xy).r, g0 = texture2D(tK0, uK0x.zw + vUv * uK0x.xy).r;
+    float r = clamp(pow((g + 0.02) / (g0 + 0.02), 2.2), 0.2, 3.5);
+    albedo *= r; kDet = 1.0;
+  }
 
   vec2 pn = float(${GUT}) + (uNx.zw + vUv * uNx.xy) * float(${NPX});
   vec2 pn2 = pn + vec2(${NPX + 2 * GUT}.0, 0.0), sz = vec2(${2 * (NPX + 2 * GUT)}.0, ${NPX + 2 * GUT}.0);
@@ -255,9 +269,9 @@ void main() {
       if (w > 0.0) { vec4 n = noised(vPos / wl + float(i) * 17.3); g += n.yzw * w * amp; tone += n.x * w * amp; }
       wl *= 0.5; amp *= 0.85;
     }
-    float k = 0.026 * rough * near * (1.0 - water);
+    float k = 0.026 * rough * near * (1.0 - water) * (1.0 - 0.6 * kDet);   // CTX montre déjà les ombres du relief
     se += dot(g, east) * k; sn += dot(g, north) * k;
-    albedo *= 1.0 + 0.045 * tone * near;
+    albedo *= 1.0 + 0.045 * tone * near * (1.0 - kDet);
   }
 
   vec3 n = normalize(up - uEx * (se * east + sn * north));
@@ -314,7 +328,8 @@ function acquire(kind, l, x, y) {
   let e = texCache.get(key);
   if (!e) {
     e = { key, refs: 0, tex: null, dead: false };
-    e.promise = loadBitmap(`${DATA}${key}.webp`).then(bmp => {
+    const url = kind === 'k' ? CTX_URL(l, x, y) : `${DATA}${key}.webp`;
+    e.promise = loadBitmap(url).then(bmp => {
       if (e.dead) { bmp.close(); return e; }
       const t = new THREE.Texture(bmp);
       t.flipY = false; t.generateMipmaps = true;
@@ -327,6 +342,8 @@ function acquire(kind, l, x, y) {
       e.tex = t;
       return e;
     });
+    // Une image CTX absente ou un service injoignable ne bloque pas la tuile : elle s'affiche sans ce détail.
+    if (kind === 'k') e.promise = e.promise.catch(() => e);
     e.promise.catch(() => { if (texCache.get(key) === e) texCache.delete(key); });
     texCache.set(key, e);
   }
@@ -382,7 +399,7 @@ class Node {
     this.flatR = r;
     this.ang = Math.asin(Math.min(1, r / (2 * R))) * 2;         // rayon angulaire vu du centre de Mars
     this.sphere = new THREE.Sphere(this.center, r + 22 * EXMAX);
-    this.texel = this.size * DEG * R / NPX;
+    this.texel = this.size * DEG * R / (l >= KMIN ? 512 : NPX);
     this.hAvg = 0;
     this.state = NONE; this.children = null; this.mesh = null; this.last = 0; this.res = null;
   }
@@ -394,9 +411,13 @@ class Node {
     const c = acquire('c', cl, this.x >> (this.l - cl), this.y >> (this.l - cl));
     const n = acquire('n', nl, this.x >> (this.l - nl), this.y >> (this.l - nl));
     this.res = [c, n];
-    const jobs = [c.promise, n.promise];
+    if (this.l >= KMIN) {
+      const kl = Math.min(this.l, KMAX);
+      this.res.push(acquire('k', kl, this.x >> (this.l - kl), this.y >> (this.l - kl)), acquire('k', KREF, this.x >> (this.l - KREF), this.y >> (this.l - KREF)));
+    }
+    const jobs = this.res.map(e => e.promise);
     if (this.l > HL) jobs.push(loadHi(this.x >> (this.l - HL), this.y >> (this.l - HL)));
-    Promise.all(jobs).then(r => { if (this.gen === gen && this.state === LOADING) { this.hi = r[2] || null; buildQueue.push(this); } })
+    Promise.all(jobs).then(r => { if (this.gen === gen && this.state === LOADING) { this.hi = this.l > HL ? r[r.length - 1] : null; buildQueue.push(this); } })
       .catch(() => { if (this.gen !== gen || this.state !== LOADING) return; this.dispose(); this.retry = performance.now() + 4000; });
   }
   build() {
@@ -439,6 +460,8 @@ class Node {
       uniforms: {
         ...shared, tColor: { value: this.res[0].tex }, tNorm: { value: this.res[1].tex },
         ...hemi[this.x >> this.l], uWx: { value: xf(0) },
+        tK: { value: this.res[2]?.tex || blank }, tK0: { value: this.res[3]?.tex || blank },
+        uKx: { value: xf(KMAX) }, uK0x: { value: xf(KREF) }, uK: { value: this.res[2]?.tex && this.res[3]?.tex ? 1 : 0 },
         uCx: { value: xf(CMAX) }, uNx: { value: xf(NMAX) }, uSmooth: { value: this.l > NMAX ? 1 : 0 }, uSkirt: { value: skirtLen },
       },
     });
