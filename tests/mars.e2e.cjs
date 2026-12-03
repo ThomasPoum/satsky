@@ -41,7 +41,7 @@ test('Mars : se déplacer garde l’altitude, terraformation, clic sur un nom', 
   const pose = () => page.evaluate(() => ({ alt: window.mars.alt, agl: window.mars.agl, lat: window.mars.view.lat }));
   // À l'arrivée, le pivot se recale encore sur le relief fin qui se charge : on attend que l'altitude ne bouge plus.
   let last = NaN;
-  await expect.poll(async () => { const d = Math.abs((await pose()).alt - last); last = (await pose()).alt; return d; }, { intervals: [300], timeout: 10_000 }).toBeLessThan(1e-4);
+  await expect.poll(async () => { const d = Math.abs((await pose()).alt - last); last = (await pose()).alt; return d; }, { intervals: [300], timeout: 30_000 }).toBeLessThan(1e-4);
   const a = await pose();
   await page.mouse.move(200, 250); await page.mouse.down(); await page.mouse.move(200, 600, { steps: 8 }); await page.mouse.up();
   await expect.poll(async () => (await pose()).lat, { timeout: 30_000 }).toBeLessThan(a.lat - 0.3);
@@ -157,6 +157,7 @@ test('Mars : repères gardés au rechargement, mesure de distance au clic', asyn
 
 // Observateur au sol, à Jezero (relief à 1,6 m par point, images HiRISE à 16 cm) : se poser, regarder, marcher, repartir.
 test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ page }) => {
+  test.setTimeout(180_000);              // sans carte graphique (CI), le rendu est des dizaines de fois plus lent
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
   const saved = [{ name: 'Base Alpha', lat: 18.44, lon: 77.45 }, { name: 'Gale', lat: -4.6, lon: 137.4, note: 'gardée' }];
@@ -171,15 +172,15 @@ test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ p
   await page.getByRole('button', { name: 'Se poser' }).click();
   const vp = page.viewportSize();
   await page.mouse.click(vp.width / 2, vp.height / 2);
-  await page.waitForFunction(() => window.mars.walk.on && !window.mars.walk.trans, null, { timeout: 10_000 });
+  await page.waitForFunction(() => window.mars.walk.on && !window.mars.walk.trans, null, { timeout: 30_000 });
   expect(await page.evaluate(() => window.mars.shared.uEx.value)).toBe(1);
   await expect(page.locator('#sEx')).toBeDisabled();
-  await expect.poll(() => page.evaluate(() => window.mars.agl * 1000), { timeout: 5_000 }).toBeCloseTo(1.8, 1);
+  await expect.poll(() => page.evaluate(() => window.mars.agl * 1000), { timeout: 30_000 }).toBeCloseTo(1.8, 1);
   // Le sol sous les pieds est le plus fin : tuile au niveau 17 (images à 16 cm), avec le relief à 1,6 m. Les yeux sont à 1,8 m
   // des données elles-mêmes (et pas seulement du calcul qui place la caméra) : à moins de 0,5 m près.
-  await expect.poll(() => page.evaluate(() => { const t = window.mars.tileUnder(); return t && t.l >= 17 && t.fine >= 15; }), { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => { const t = window.mars.tileUnder(); return t && t.l >= 17 && t.fine >= 15; }), { timeout: 60_000 }).toBe(true);
   await expect.poll(() => page.evaluate(() => { const m = window.mars, c = m.camera.position, la = Math.asin(c.y / c.length()) * 180 / Math.PI, lo = Math.atan2(-c.z, c.x) * 180 / Math.PI;
-    return Math.abs((c.length() - 3389.5 - m.heightAt(la, lo)) * 1000 - 1.8); }), { timeout: 3_000 }).toBeLessThan(0.5);
+    return Math.abs((c.length() - 3389.5 - m.heightAt(la, lo)) * 1000 - 1.8); }), { timeout: 30_000 }).toBeLessThan(0.5);
 
   // Mesurer au sol : deux points touchés devant soi sont posés sur le sol, à quelques mètres, et dessinés à l'écran.
   await page.evaluate(() => window.mars.setTool('ruler'));
@@ -201,16 +202,18 @@ test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ p
 
   // Marcher : 1,5 m/s, avec W puis avec la flèche du haut ; les yeux restent à 1,8 m du sol.
   for (const key of ['w', 'ArrowUp']) {
-    const a = await pos();
+    // La vitesse se compte sur l'horloge de la page : sans carte graphique (CI), une image peut durer bien plus de 0,1 s.
+    const [a, c0] = [await pos(), await page.evaluate(() => window.mars.clock)];
     await page.keyboard.down(key); await page.waitForTimeout(1500); await page.keyboard.up(key);
-    const moved = km(a, await pos()) * 1000;
-    expect(moved).toBeGreaterThan(1.5); expect(moved).toBeLessThan(3.5);
+    const [b, c1] = [await pos(), await page.evaluate(() => window.mars.clock)];
+    const moved = km(a, b) * 1000;
+    expect(moved).toBeGreaterThan(0.1); expect(moved / (c1 - c0)).toBeGreaterThan(1); expect(moved / (c1 - c0)).toBeLessThan(2);
     expect(await page.evaluate(() => window.mars.agl * 1000)).toBeCloseTo(1.8, 0);
   }
 
   // Repartir : retour à la vue orbitale au-dessus du point, avec l'exagération d'avant.
   await page.getByRole('button', { name: 'Repartir' }).click();
-  await page.waitForFunction(() => !window.mars.walk.on, null, { timeout: 10_000 });
+  await page.waitForFunction(() => !window.mars.walk.on, null, { timeout: 30_000 });
   expect(await page.evaluate(() => window.mars.shared.uEx.value)).toBe(ex0);
   expect(await page.evaluate(() => window.mars.agl)).toBeGreaterThan(1);
   await expect(page.locator('#sEx')).toBeEnabled();

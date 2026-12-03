@@ -1802,10 +1802,11 @@ function renderFrame() {
 }
 let lastT = 0, running = false;
 const stats = { tiles: 0, fps: 0 };
+let simT = 0;                          // temps de la page (s) : chaque image compte au plus 0,1 s
 function tick(now) {
   if (!running) return;
   requestAnimationFrame(tick);
-  const dt = Math.min((now - lastT) / 1000, 0.1) || 0.016; lastT = now; frame++;
+  const dt = Math.min((now - lastT) / 1000, 0.1) || 0.016; lastT = now; frame++; simT += dt;
   resize();
   updateCamera(dt);
   shared.uTime.value = now / 1000;
@@ -1854,4 +1855,4 @@ function tileUnder() {                 // la tuile dessinée sous la caméra : n
   return n && { l: n.l, fine: n.fineRef ? n.fineRef.L : null, ctx: u.uK.value, hirise: u.uI.value };
 }
 const onScreen = (lat, lon) => project(lat, lon, innerWidth, innerHeight, [0, 0]);   // le point serait-il dessiné ?
-window.mars = { walk, land, leaveGround, walkLook, tileUnder, groundR, onScreen, probe, fine: fineStat, pins, measure, gcKm, setTool, get tool() { return tool; }, setTerra, anchor, lookAround, keys, get alt() { return camDist - R; }, levels: () => shown.reduce((a, n) => (a[n.l] = (a[n.l] || 0) + 1, a), {}), view, sun, stats, heightAt, sampleLow, flyTo, shared, camera, get agl() { return camAgl; }, get ready() { return running; } };
+window.mars = { walk, land, leaveGround, walkLook, tileUnder, groundR, onScreen, probe, fine: fineStat, pins, measure, gcKm, setTool, get tool() { return tool; }, setTerra, anchor, lookAround, keys, get alt() { return camDist - R; }, levels: () => shown.reduce((a, n) => (a[n.l] = (a[n.l] || 0) + 1, a), {}), view, sun, stats, heightAt, sampleLow, flyTo, shared, camera, get agl() { return camAgl; }, get clock() { return simT; }, get ready() { return running; } };
