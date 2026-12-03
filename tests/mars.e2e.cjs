@@ -272,17 +272,18 @@ test('Mars : un vol vers Valles Marineris arrive près du sol', async ({ page })
   await expect.poll(() => page.evaluate(() => window.mars.agl), { timeout: 30_000 }).toBeLessThan(1);
 });
 
-// Sources externes (relief fin sur R2, images CTX chez Esri) injoignables : la page garde le relief et les images
-// embarqués, sans erreur, et descend quand même au zoom.
+// Sources externes injoignables : R2 (relief fin) refuse, Esri (images CTX) ne répond jamais. La page garde le relief
+// et les images embarqués, sans erreur, et descend au zoom sans attendre les images (l'échéance réseau est de 15 s).
 test('Mars : sans relief fin ni images CTX, repli sur les données embarquées', async ({ page }) => {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
-  await page.route(/r2\.dev|astro\.arcgis\.com/, r => r.abort('internetdisconnected'));
+  await page.route(/r2\.dev/, r => r.abort('internetdisconnected'));
+  await page.route(/astro\.arcgis\.com/, () => {});
   await page.goto('/mars/index.html');
   await page.waitForFunction(() => window.mars && window.mars.ready, null, { timeout: 60_000 });
   await page.evaluate(() => { const m = window.mars; m.sun.speed = 0; m.flyTo(-9, -71, 40); m.view.rate = 60; });
   await page.waitForFunction(() => Math.abs(window.mars.view.dist - 40) < 0.05, null, { timeout: 60_000 });
-  await page.waitForFunction(() => Object.keys(window.mars.levels()).some(l => +l >= 6), null, { timeout: 60_000 });
+  await page.waitForFunction(() => Object.keys(window.mars.levels()).some(l => +l >= 6), null, { timeout: 10_000 });
   const f = await page.evaluate(() => window.mars.fine);
   expect(f.ok).toBe(0);
   expect(f.down).toBeGreaterThan(0);
