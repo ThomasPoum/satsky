@@ -107,6 +107,7 @@ const shared = {
   uSea: { value: -20 },        // niveau de la mer, en km par rapport au niveau zéro
   uWet: { value: 0 },          // humidité : lacs, fleuves, végétation
   uTime: { value: 0 },
+  uKGain: { value: 1.6 },        // contraste du détail CTX (exposant sur le rapport de luminance)
 };
 
 const ATMO = /* glsl */`
@@ -169,7 +170,7 @@ precision highp int;
 ${ATMO}
 uniform sampler2D tColor, tNorm, tK, tK0;
 uniform vec4 uKx, uK0x;       // échelle et décalage vers l'image CTX de la tuile, et vers celle de référence
-uniform float uK;
+uniform float uK, uKGain;
 uniform vec4 uCx, uNx;        // échelle (xy) et décalage (zw) vers la tuile de couleur / de pentes
 uniform float uSmooth, uPix, uSea, uWet, uTime;
 uniform sampler2D tRiver, tLake;
@@ -218,8 +219,12 @@ void main() {
   float kDet = 0.0;
   if (uK > 0.5) {
     float g = texture2D(tK, uKx.zw + vUv * uKx.xy).r, g0 = texture2D(tK0, uK0x.zw + vUv * uK0x.xy).r;
-    float r = clamp(pow((g + 0.02) / (g0 + 0.02), 2.2), 0.2, 3.5);
-    albedo *= r; kDet = 1.0;
+    float r = clamp(pow((g + 0.02) / (g0 + 0.02), 2.2 * uKGain), 0.2, 3.5);
+    // Trous de la mosaïque (noir pur) : pas de donnée, ni dans l'image ni dans sa référence.
+    // Vers les pôles, givre et glace font ressortir les écarts de luminosité entre bandes CTX (une par orbite,
+    // du nord au sud) : le détail s'efface entre 62° et 75° de latitude.
+    kDet = smoothstep(0.02, 0.06, g) * smoothstep(0.02, 0.06, g0) * (1.0 - smoothstep(0.883, 0.966, abs(up.y)));
+    albedo *= mix(1.0, r, kDet);
   }
 
   vec2 pn = float(${GUT}) + (uNx.zw + vUv * uNx.xy) * float(${NPX});
