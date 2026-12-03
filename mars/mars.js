@@ -113,7 +113,53 @@ function packHead(rx, ry) {
   }
   return p;
 }
-async function fetchFine(L, x, y) {
+/* Îlots de relief très fin (scripts/build-mars-island.py) : niveaux 9 à 15 (1,6 m par point) sur une petite zone,
+   dans la même chaîne d'écarts que les niveaux 4 à 8. Pas en centimètres. Index lu une fois, à l'approche. */
+const ISLES = [{ name: 'jezero', lonW: 77.2229, lonE: 77.5840, latS: 18.3068, latN: 18.6693, L1: 15 }];
+const ISL1 = Math.max(...ISLES.map(i => i.L1));
+const isleOf = (lonW, latN, size) => ISLES.find(i => lonW < i.lonE && lonW + size > i.lonW && latN > i.latS && latN - size < i.latN);
+function isleIndex(isle) {
+  if (!isle.index) {
+    const url = `${FINE_URL}${isle.name}.bin`;
+    isle.index = fetch(url, { headers: { Range: 'bytes=0-11' } })
+      .then(r => { if (!r.ok) throw httpError(r); return r.arrayBuffer(); })
+      .then(b => {
+        const v = new DataView(b);
+        if (v.getUint32(0, true) !== 0x3149524d) throw new Error('îlot : en-tête');
+        return fetch(url, { headers: { Range: `bytes=12-${12 + 20 * v.getUint32(4, true) - 1}` } });
+      })
+      .then(r => { if (!r.ok) throw httpError(r); return r.arrayBuffer(); })
+      .then(b => {
+        const v = new DataView(b), m = new Map();
+        for (let o = 0; o < b.byteLength; o += 20) m.set(`${v.getUint8(o)}/${v.getUint32(o + 4, true)}/${v.getUint32(o + 8, true)}`,
+          { url, step: v.getUint16(o + 2, true) / 100, start: v.getUint32(o + 12, true), len: v.getUint32(o + 16, true) });
+        return m;
+      });
+    isle.index.catch(e => { if (e.status !== 404) isle.index = null; });
+  }
+  return isle.index;
+}
+/** Relief fin le plus détaillé pour une tuile (l, x, y) : dans un îlot, jusqu'à son niveau maxi ; sinon niveau 8. */
+async function loadFineFor(l, x, y, lonW, latN, size) {
+  const isle = l > FL1 ? isleOf(lonW, latN, size) : null;
+  if (isle) {
+    const idx = await isleIndex(isle).catch(() => null);
+    if (idx) for (let L = Math.min(l, isle.L1); L > FL1; L--) {
+      const k = `${L}/${x >> (l - L)}/${y >> (l - L)}`;
+      if (idx.has(k)) return loadFine(L, x >> (l - L), y >> (l - L), idx);
+    }
+  }
+  const fl = Math.min(l, FL1);
+  return loadFine(fl, x >> (l - fl), y >> (l - fl));
+}
+async function fetchFine(L, x, y, idx) {
+  if (L > FL1) {
+    const e = idx.get(`${L}/${x}/${y}`);
+    const r = await fetch(e.url, { headers: { Range: `bytes=${e.start}-${e.start + e.len - 1}` } });
+    if (!r.ok) throw httpError(r);
+    const bmp = await createImageBitmap(new Blob([await r.arrayBuffer()], { type: 'image/webp' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    return { px: pixelsOf(bmp), step: e.step };
+  }
   const d = L - FL0, rx = x >> d, ry = y >> d, s = 2 ** d;
   const head = await packHead(rx, ry);
   const o = 8 + 12 * (FBASE[d] + (y - ry * s) * s + (x - rx * s));
@@ -124,12 +170,12 @@ async function fetchFine(L, x, y) {
   const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
   return { px: pixelsOf(bmp), step };
 }
-function loadFine(L, x, y) {
+function loadFine(L, x, y, idx) {
   const key = `${L}/${x}/${y}`, e = fine.get(key);
   if (e) { if (!(e instanceof Promise)) e.last = frame; return e instanceof Promise ? e : Promise.resolve(e); }
   const p = (async () => {
-    const parent = L > FL0 ? await loadFine(L - 1, x >> 1, y >> 1) : null;
-    const { px, step } = await fetchFine(L, x, y);
+    const parent = L > FL0 ? await loadFine(L - 1, x >> 1, y >> 1, idx) : null;
+    const { px, step } = await fetchFine(L, x, y, idx);
     const h = new Float32Array(FN * FN);
     if (!parent) for (let i = 0; i < h.length; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] - 10000;
     else {
@@ -188,7 +234,7 @@ function pruneFine() {
 /** Altitude du sol en km au-dessus de l'aréoïde ; détaillée si la case est déjà chargée. */
 function heightAt(lat, lon) {
   lon = wrap180(lon);
-  for (let L = FL1; L >= FL0; L--) {          // le relief fin le plus détaillé déjà chargé
+  for (let L = ISL1; L >= FL0; L--) {         // le relief fin le plus détaillé déjà chargé
     const s = 180 / 2 ** L, x = clamp(Math.floor((lon + 180) / s), 0, 2 ** (L + 1) - 1), y = clamp(Math.floor((90 - lat) / s), 0, 2 ** L - 1);
     const f = fine.get(`${L}/${x}/${y}`);
     if (f && !(f instanceof Promise)) { f.last = frame; return sampleFine(f, lat, lon) / 1000; }
@@ -580,8 +626,8 @@ class Node {
     const nr = jobs.length;
     if (this.l > HL) jobs.push(loadHi(this.x >> (this.l - HL), this.y >> (this.l - HL)));
     // Relief fin : son absence (R2 injoignable, case manquante) ne bloque pas la tuile.
-    const fl = Math.min(this.l, FL1), nf = this.l >= FL0 && !fineOff() ? jobs.length : -1;
-    if (nf >= 0) jobs.push(loadFine(fl, this.x >> (this.l - fl), this.y >> (this.l - fl)).catch(() => null));
+    const nf = this.l >= FL0 && !fineOff() ? jobs.length : -1;
+    if (nf >= 0) jobs.push(loadFineFor(this.l, this.x, this.y, this.lonW, this.latN, this.size).catch(() => null));
     Promise.all(jobs).then(r => {
       if (this.gen !== gen || this.state !== LOADING) return;
       this.hi = this.l > HL ? r[nr] : null;
@@ -634,7 +680,7 @@ class Node {
         tI: { value: this.res[5]?.tex || blank }, tI0: { value: this.res[4]?.tex || blank },
         uIx: { value: xf(IMAX) }, uI0x: { value: xf(IREF) }, uI: { value: this.res[4]?.tex && this.res[5]?.tex ? 1 : 0 },
         uKx: { value: xf(KMAX) }, uK0x: { value: xf(KREF) }, uK: { value: this.res[2]?.tex && this.res[3]?.tex ? 1 : 0 },
-        tFine: { value: fn ? fineTexture(fn) : blank }, uFx: { value: xf(FL1) }, uFine: { value: fn ? 1 : 0 },
+        tFine: { value: fn ? fineTexture(fn) : blank }, uFx: { value: xf(fn ? fn.L : FL1) }, uFine: { value: fn ? 1 : 0 },
         uCx: { value: xf(CMAX) }, uNx: { value: xf(NMAX) }, uSmooth: { value: this.l > NMAX ? 1 : 0 }, uSkirt: { value: skirtLen },
       },
     });
