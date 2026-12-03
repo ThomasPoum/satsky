@@ -33,8 +33,11 @@ const lonOf = v => Math.atan2(-v.z, v.x) / DEG;
 
 /* ───────────── Altitudes (côté processeur) ───────────── */
 
-async function loadBitmap(url) {
-  const r = await fetch(url);
+// Services extérieurs (Esri, R2) : un réseau qui ne répond plus ne doit pas bloquer l'affichage des tuiles.
+const NET_TIMEOUT = 15000;
+const netFetch = (url, opts = {}) => fetch(url, typeof AbortSignal.timeout === 'function' ? { ...opts, signal: AbortSignal.timeout(NET_TIMEOUT) } : opts);
+async function loadBitmap(url, external = false) {
+  const r = await (external ? netFetch(url) : fetch(url));
   if (!r.ok) throw new Error(url + ' : ' + r.status);
   return createImageBitmap(await r.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
 }
@@ -92,8 +95,14 @@ const FT = 208, FN = 210, FL0 = 3, FL1 = 8, FCOUNT = 1365;
 const FBASE = [0, 1, 5, 21, 85, 341];        // rang de la première tuile de chaque niveau dans un paquet
 const packs = new Map();                      // 'rx_ry' -> Promise<DataView> (en-tête)
 const fine = new Map();                       // 'L/x/y' -> { h (m), L, x, y, tex, refs, last } ou Promise
-const fineStat = { ok: 0, fail: 0, down: 0 };
-const fineOff = () => fineStat.down > 12 && fineStat.ok === 0;   // R2 injoignable (erreurs réseau) : on n'insiste pas
+const fineStat = { ok: 0, fail: 0, down: 0, t: 0 };
+// R2 injoignable (erreurs réseau) : on n'insiste pas, puis on réessaie au bout d'une minute.
+function fineOff() {
+  if (fineStat.down <= 12 || fineStat.ok > 0) return false;
+  if (performance.now() - fineStat.t < 60000) return true;
+  fineStat.down = 0;
+  return false;
+}
 const httpError = r => Object.assign(new Error('relief ' + r.status), { status: r.status });
 const FUP = [0, 1].map(q => {                 // agrandissement parent -> enfant, comme dans le script
   const i = new Int32Array(FN), u = new Float32Array(FN);
@@ -104,7 +113,7 @@ function packHead(rx, ry) {
   const k = rx + '_' + ry;
   let p = packs.get(k);
   if (!p) {
-    p = fetch(`${FINE_URL}r${k}.bin`, { headers: { Range: `bytes=0-${8 + 12 * FCOUNT - 1}` } })
+    p = netFetch(`${FINE_URL}r${k}.bin`, { headers: { Range: `bytes=0-${8 + 12 * FCOUNT - 1}` } })
       .then(r => { if (!r.ok) throw httpError(r); return r.arrayBuffer(); })
       .then(b => { const v = new DataView(b); if (v.getUint32(0, true) !== 0x3145524d) throw new Error('relief : en-tête'); return v; });
     // Un paquet absent (404) le reste : on ne le redemande pas. Les autres échecs seront retentés.
@@ -121,12 +130,12 @@ const isleOf = (lonW, latN, size) => ISLES.find(i => lonW < i.lonE && lonW + siz
 function isleIndex(isle) {
   if (!isle.index) {
     const url = `${FINE_URL}${isle.name}.bin`;
-    isle.index = fetch(url, { headers: { Range: 'bytes=0-11' } })
+    isle.index = netFetch(url, { headers: { Range: 'bytes=0-11' } })
       .then(r => { if (!r.ok) throw httpError(r); return r.arrayBuffer(); })
       .then(b => {
         const v = new DataView(b);
         if (v.getUint32(0, true) !== 0x3149524d) throw new Error('îlot : en-tête');
-        return fetch(url, { headers: { Range: `bytes=12-${12 + 20 * v.getUint32(4, true) - 1}` } });
+        return netFetch(url, { headers: { Range: `bytes=12-${12 + 20 * v.getUint32(4, true) - 1}` } });
       })
       .then(r => { if (!r.ok) throw httpError(r); return r.arrayBuffer(); })
       .then(b => {
@@ -155,7 +164,7 @@ async function loadFineFor(l, x, y, lonW, latN, size) {
 async function fetchFine(L, x, y, idx) {
   if (L > FL1) {
     const e = idx.get(`${L}/${x}/${y}`);
-    const r = await fetch(e.url, { headers: { Range: `bytes=${e.start}-${e.start + e.len - 1}` } });
+    const r = await netFetch(e.url, { headers: { Range: `bytes=${e.start}-${e.start + e.len - 1}` } });
     if (!r.ok) throw httpError(r);
     const bmp = await createImageBitmap(new Blob([await r.arrayBuffer()], { type: 'image/webp' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
     return { px: pixelsOf(bmp), step: e.step };
@@ -164,7 +173,7 @@ async function fetchFine(L, x, y, idx) {
   const head = await packHead(rx, ry);
   const o = 8 + 12 * (FBASE[d] + (y - ry * s) * s + (x - rx * s));
   const start = head.getUint32(o, true), len = head.getUint32(o + 4, true), step = head.getUint16(o + 8, true);
-  const r = await fetch(`${FINE_URL}r${rx}_${ry}.bin`, { headers: { Range: `bytes=${start}-${start + len - 1}` } });
+  const r = await netFetch(`${FINE_URL}r${rx}_${ry}.bin`, { headers: { Range: `bytes=${start}-${start + len - 1}` } });
   if (!r.ok) throw httpError(r);
   const blob = new Blob([await r.arrayBuffer()], { type: 'image/webp' });
   const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
@@ -194,7 +203,7 @@ function loadFine(L, x, y, idx) {
     fineStat.ok++;
     return t;
   })();
-  p.catch(e => { fineStat.fail++; if (!e.status) fineStat.down++; if (fine.get(key) === p) fine.delete(key); });
+  p.catch(e => { fineStat.fail++; if (!e.status) { fineStat.down++; fineStat.t = performance.now(); } if (fine.get(key) === p) fine.delete(key); });
   fine.set(key, p);
   return p;
 }
@@ -234,7 +243,8 @@ function pruneFine() {
 /** Altitude du sol en km au-dessus de l'aréoïde ; détaillée si la case est déjà chargée. */
 function heightAt(lat, lon) {
   lon = wrap180(lon);
-  for (let L = ISL1; L >= FL0; L--) {         // le relief fin le plus détaillé déjà chargé
+  const top = ISLES.some(i => lon >= i.lonW && lon < i.lonE && lat > i.latS && lat <= i.latN) ? ISL1 : FL1;
+  for (let L = top; L >= FL0; L--) {          // le relief fin le plus détaillé déjà chargé
     const s = 180 / 2 ** L, x = clamp(Math.floor((lon + 180) / s), 0, 2 ** (L + 1) - 1), y = clamp(Math.floor((90 - lat) / s), 0, 2 ** L - 1);
     const f = fine.get(`${L}/${x}/${y}`);
     if (f && !(f instanceof Promise)) { f.last = frame; return sampleFine(f, lat, lon) / 1000; }
@@ -510,7 +520,7 @@ function acquire(kind, l, x, y) {
   if (!e) {
     e = { key, refs: 0, tex: null, dead: false };
     const url = kind === 'k' ? CTX_URL(l, x, y) : kind === 'i' ? HIRISE_URL(l, x, y) : `${DATA}${key}.webp`;
-    e.promise = loadBitmap(url).then(bmp => {
+    e.promise = loadBitmap(url, kind === 'k' || kind === 'i').then(bmp => {
       if (e.dead) { bmp.close(); return e; }
       if (kind === 'k' || kind === 'i') { e.tex = maskedTexture(bmp); return e; }
       const t = new THREE.Texture(bmp);
@@ -641,7 +651,13 @@ class Node {
     const n = SEG + 1, count = n * n + 4 * n;
     const pos = new Float32Array(count * 3), up = new Float32Array(count * 3), uv = new Float32Array(count * 2);
     const hh = new Float32Array(count), skirt = new Float32Array(count);
-    const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL), hi = this.hi, fn = this.fine;
+    const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL), hi = this.hi;
+    let fn = this.fine;
+    if (fn) {          // retirée du cache pendant que la tuile attendait ses images : on la reprend (ou sa copie rechargée)
+      const fk = `${fn.L}/${fn.x}/${fn.y}`, cur = fine.get(fk);
+      if (cur && !(cur instanceof Promise)) fn = cur; else if (!cur) fine.set(fk, fn);
+      fn.last = frame;
+    }
     let sum = 0, amp = 0, rad = 0, k = 0;
     for (let j = 0; j < n; j++) {
       const lat = this.latN - this.size * j / SEG;
@@ -1241,13 +1257,26 @@ function gcKm(la1, lo1, la2, lo2) {
   const a = Math.sin((la2 - la1) * DEG / 2) ** 2 + Math.cos(la1 * DEG) * Math.cos(la2 * DEG) * Math.sin((lo2 - lo1) * DEG / 2) ** 2;
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
 }
-let pins = [];
+// Les repères des utilisateurs ne doivent jamais être perdus : ce qu'on ne sait pas lire (ou pas encore) est
+// gardé tel quel et réécrit à l'identique ; les champs inconnus d'un repère aussi. Les coordonnées ne sont
+// corrigées que pour l'affichage, jamais dans le stockage.
+let pins = [], pinsKept = [], pinsReadable = true;
 try {
-  const j = JSON.parse(localStorage.getItem(PIN_KEY) || '[]');
-  if (Array.isArray(j)) pins = j.filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lon))
-    .map(p => ({ name: String(p.name || 'Repère').slice(0, 60), lat: clamp(p.lat, -90, 90), lon: wrap180(p.lon), x: 0, y: 0, on: false }));
-} catch { /* stockage indisponible : les repères ne dureront que le temps de la visite */ }
-const savePins = () => { try { localStorage.setItem(PIN_KEY, JSON.stringify(pins.map(({ name, lat, lon }) => ({ name, lat, lon })))); } catch { /* idem */ } };
+  const raw = localStorage.getItem(PIN_KEY);
+  const j = raw ? JSON.parse(raw) : [];
+  if (Array.isArray(j)) for (const p of j) {
+    const lat = p && typeof p === 'object' ? Number(p.lat) : NaN, lon = p && typeof p === 'object' ? Number(p.lon) : NaN;
+    if (p && typeof p === 'object' && p.lat !== null && p.lon !== null && p.lat !== '' && p.lon !== '' && Number.isFinite(lat) && Number.isFinite(lon))
+      pins.push({ raw: p, name: String(p.name || 'Repère'), lat: clamp(lat, -90, 90), lon: wrap180(lon), x: 0, y: 0, on: false });
+    else pinsKept.push(p);
+  } else pinsReadable = false;              // contenu inattendu : on n'écrira jamais par-dessus
+} catch { pinsReadable = false; /* stockage indisponible ou illisible : rien n'est réécrit */ }
+const savePins = () => {
+  if (!pinsReadable) return;
+  try {
+    localStorage.setItem(PIN_KEY, JSON.stringify(pins.map(p => p.raw ? { ...p.raw, name: p.name } : { name: p.name, lat: p.lat, lon: p.lon }).concat(pinsKept)));
+  } catch { /* stockage plein ou interdit : les repères restent affichés pour la visite */ }
+};
 const measure = [];                 // points de la mesure en cours : { lat, lon }
 let tool = null;                    // null, 'pin' ou 'ruler'
 const tools = $('tools'), bPin = $('bPin'), bRuler = $('bRuler'), pinList = $('pins');

@@ -154,6 +154,27 @@ test('Mars : les repères enregistrés avant une mise à jour sont conservés et
   expect(errors).toEqual([]);
 });
 
+// Repères inhabituels (anciens formats, champs en plus, coordonnées en texte, entrées illisibles) : tous gardés,
+// et un renommage ne réécrit que le nom du repère renommé.
+test('Mars : un repère modifié ne fait perdre ni changer aucun autre repère', async ({ page }) => {
+  const saved = [
+    { name: 'Base Alpha', lat: 18.44, lon: 77.45, couleur: 'rouge' },
+    { name: 'En texte', lat: '10.5', lon: '20' },
+    { name: 'N'.repeat(80), lat: 1, lon: 2 },
+    { name: 'Au-delà de 180', lat: 0, lon: 190 },
+    null,
+    { name: 'Sans coordonnées' },
+  ];
+  await page.addInitScript(s => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('satsky.mars.pins', s); sessionStorage.setItem('seeded', '1'); } }, JSON.stringify(saved));
+  await page.goto('/mars/index.html');
+  await page.waitForFunction(() => window.mars && window.mars.ready, null, { timeout: 60_000 });
+  await page.getByRole('button', { name: 'Repères' }).click();
+  await expect(page.locator('#pins li')).toHaveCount(4);
+  await page.locator('#pins li input').first().fill('Base Alpha renommée');
+  const stored = JSON.parse(await page.evaluate(() => localStorage.getItem('satsky.mars.pins')));
+  expect(stored).toEqual([{ ...saved[0], name: 'Base Alpha renommée' }, ...saved.slice(1)]);
+});
+
 // Sources externes (relief fin sur R2, images CTX chez Esri) injoignables : la page garde le relief et les images
 // embarqués, sans erreur, et descend quand même au zoom.
 test('Mars : sans relief fin ni images CTX, repli sur les données embarquées', async ({ page }) => {
