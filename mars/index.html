@@ -13,6 +13,7 @@ IDEA   la planète seule dans le noir, les réglages se font oublier
 COLOUR nuit #05070f, ambre #ffcf5c pour les valeurs, bleu glacier #8fb8ff pour les noms de lieux
 LAYOUT canevas plein écran, mesures en bas à gauche, réglages repliables en bas à droite
 PINS   repères en corail #ff8f70, mesure en ambre (c'est une valeur)
+GROUND au sol : « Repartir » au-dessus du dock, joystick en bas à gauche (écrans tactiles)
 */
 :root{--bg:#05070f;--panel:rgba(10,14,28,.78);--line:rgba(160,190,255,.22);--ink:#e8eefc;--dim:#8a96b3;--amber:#ffcf5c;--ice:#8fb8ff;--pin:#ff8f70;
 --st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px)}
@@ -60,12 +61,21 @@ button.b:hover{border-color:var(--ice)}
 button.b[aria-pressed=true]{border-color:var(--amber);color:var(--amber)}
 button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 .row button.b{flex:1}
+#dock button.b{padding:0 10px}
+#groundBar[hidden],#joy[hidden]{display:none}
+#bSites{color:var(--amber)}
+#bRelief[aria-pressed=true]{color:var(--ice);border-color:var(--ice)}
+button.fam[aria-pressed=false]{color:var(--dim);text-decoration:line-through}
+#joy{position:fixed;left:22px;bottom:calc(var(--sb) + 130px);width:116px;height:116px;border-radius:50%;background:var(--panel);border:1px solid var(--line);
+  display:grid;place-items:center;touch-action:none;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+#joy i{width:46px;height:46px;border-radius:50%;background:rgba(232,238,252,.18);border:1.5px solid var(--ink);pointer-events:none}
+input[type=range]:disabled{opacity:.4}
 #load{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;background:var(--bg);transition:opacity .6s}
 #load.done{opacity:0;pointer-events:none}
 #load p{margin:0;color:var(--dim);letter-spacing:.08em;max-width:80vw;text-align:center}
 #bar{width:180px;height:2px;background:var(--line)}
 #bar i{display:block;height:100%;width:0;background:var(--amber);transition:width .2s}
-@media (max-width:640px){#hud{font-size:12px}#panel{width:250px}}
+@media (max-width:640px){#hud{font-size:12px;bottom:calc(var(--sb) + 84px)}#joy{bottom:calc(var(--sb) + 170px)}#panel{width:250px}}
 @media (prefers-reduced-motion:reduce){#load{transition:none}}
 </style>
 </head>
@@ -91,7 +101,10 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(-
     <label><span>Saison <b id="vLs"></b></span><input id="sLs" type="range" min="0" max="359" step="1" value="70"></label>
     <div class="row">
       <button class="b" id="bSpeed" title="Vitesse de rotation de Mars"></button>
-      <button class="b" id="bNames" aria-pressed="true">Noms</button>
+    </div>
+    <div class="row" role="group" aria-label="Noms affichés">
+      <button class="b fam" id="bSites" aria-pressed="true" title="Noms des sites d’atterrissage">Sites</button>
+      <button class="b fam" id="bRelief" aria-pressed="true" title="Noms des montagnes, plaines et canyons">Reliefs</button>
     </div>
     <div class="row">
       <button class="b" id="bGlobe">Vue globale</button>
@@ -101,7 +114,7 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(-
       <button class="b" id="bLook" aria-pressed="false" title="Glisser tourne la caméra sur place au lieu de déplacer">Regarder</button>
     </div>
     <p>Terraformation : l’air s’épaissit et bleuit, la glace fond, l’eau remplit les creux du relief réel (rivages de Deuteronilus puis d’Arabia), fleuves et lacs suivent les pentes mesurées, la végétation gagne selon latitude, altitude et humidité.</p>
-    <p>Glisser : se déplacer, à altitude constante. Molette ou pincement : avancer vers le point visé. Clic droit ou deux doigts : tourner autour. Maj + glisser, ou « Regarder » : tourner la caméra sur place. Clavier : ZQSD ou WASD pour voler, R et F pour monter et descendre, flèches pour regarder, Maj pour accélérer. Double-clic : y aller.</p>
+    <p>Glisser : se déplacer, à altitude constante. Molette ou pincement : avancer vers le point visé. Clic droit ou deux doigts : tourner autour. Maj + glisser, ou « Regarder » : tourner la caméra sur place. Clavier : ZQSD ou WASD pour voler, R et F pour monter et descendre, flèches pour regarder, Maj pour accélérer. Double-clic : y aller. « Se poser » : touchez le sol pour y descendre à hauteur d’homme, puis regardez en glissant et marchez au clavier ou au joystick.</p>
   </div>
   <div id="tools" hidden>
     <p id="tHint"></p>
@@ -121,18 +134,24 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(-
       <p id="pinsEmpty">Aucun repère pour l’instant.</p>
     </div>
   </div>
+  <div class="row" id="groundBar" hidden>
+    <button class="b" id="bUp">Repartir</button>
+  </div>
   <div class="row" id="dock">
     <button class="b" id="bPin" aria-pressed="false" aria-controls="tools">Repères</button>
     <button class="b" id="bRuler" aria-pressed="false" aria-controls="tools">Mesurer</button>
+    <button class="b" id="bLand" aria-pressed="false" aria-controls="tools">Se poser</button>
     <button class="b" id="bPanel" aria-expanded="true" aria-controls="panel">Réglages</button>
   </div>
 </div>
+
+<div id="joy" role="group" aria-label="Marcher" hidden><i></i></div>
 
 <div id="credit">Relief : NASA MGS / MOLA et ESA / DLR / FU Berlin HRSC, assemblés par l'USGS (200 m par point) ; à Jezero, NASA/JPL/University of Arizona/USGS (HiRISE, 1 m). Terraformation : fiction. Couleur : <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a>, CC BY 4.0. Images de près : NASA/JPL/MSSS/The Murray Lab (CTX) et NASA/JPL/University of Arizona (HiRISE), via Esri.</div>
 
 <div id="load"><p id="loadMsg">Mars arrive…</p><div id="bar"><i></i></div></div>
 
 <script src="../menu.js?v=6" data-page="mars" data-root="../"></script>
-<script type="module" src="mars.js?v=13"></script>
+<script type="module" src="mars.js?v=14"></script>
 </body>
 </html>

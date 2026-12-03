@@ -34,10 +34,44 @@ const lonOf = v => Math.atan2(-v.z, v.x) / DEG;
 /* ───────────── Altitudes (côté processeur) ───────────── */
 
 // Services extérieurs (Esri, R2) : un réseau qui ne répond plus ne doit pas bloquer l'affichage des tuiles.
-const NET_TIMEOUT = 15000;
-const netFetch = (url, opts = {}) => fetch(url, typeof AbortSignal.timeout === 'function' ? { ...opts, signal: AbortSignal.timeout(NET_TIMEOUT) } : opts);
-async function loadBitmap(url, external = false) {
-  const r = await (external ? netFetch(url) : fetch(url));
+// Une plongée vers le sol demande des milliers d'images d'un coup : le navigateur en refuse la plupart
+// (ERR_INSUFFICIENT_RESOURCES), et une image refusée reste absente. Chaque serveur a donc sa file, avec au plus
+// NET_MAX téléchargements à la fois ; une place reste prise jusqu'à la fin du téléchargement, et l'échéance court
+// à partir du vrai départ. Une requête dont plus personne ne veut (tuile quittée entre-temps) est abandonnée sans partir.
+// La file sert d'abord la tuile la plus proche de la caméra (à distance égale, la plus grossière) : posé au sol,
+// le terrain sous les pieds passe avant les milliers de tuiles de l'horizon.
+const NET_TIMEOUT = 15000, NET_MAX = 24;
+const netPools = new Map();          // hôte -> { busy, queue }
+let netNear = null;                  // (L, x, y) -> rang dans la file, plus petit = plus tôt ; posé une fois la caméra connue
+function netFetch(url, opts = {}, wanted = null, at = null) {
+  const host = url.split('/')[2];
+  let pool = netPools.get(host);
+  if (!pool) netPools.set(host, pool = { busy: 0, queue: [] });
+  return new Promise((resolve, reject) => { pool.queue.push({ url, opts, wanted, at, resolve, reject }); netPump(pool); });
+}
+function netNext(q) {
+  if (!netNear || q.length < 2) return q.shift();
+  let best = 0, bk = Infinity;
+  for (let i = 0; i < q.length; i++) {
+    const k = q[i].at ? netNear(q[i].at) : -1;
+    if (k < bk) { bk = k; best = i; }
+  }
+  return q.splice(best, 1)[0];
+}
+function netPump(pool) {
+  while (pool.busy < NET_MAX && pool.queue.length) {
+    const job = netNext(pool.queue);
+    if (job.wanted && !job.wanted()) { job.reject(Object.assign(new Error('abandonnée'), { dropped: true })); continue; }
+    pool.busy++;
+    (async () => {
+      const o = typeof AbortSignal.timeout === 'function' ? { ...job.opts, signal: AbortSignal.timeout(NET_TIMEOUT) } : job.opts;
+      const r = await fetch(job.url, o);
+      return new Response(await r.arrayBuffer(), { status: r.status, statusText: r.statusText, headers: r.headers });
+    })().then(job.resolve, job.reject).finally(() => { pool.busy--; netPump(pool); });
+  }
+}
+async function loadBitmap(url, external = false, wanted = null, at = null) {
+  const r = await (external ? netFetch(url, {}, wanted, at) : fetch(url));
   if (!r.ok) throw new Error(url + ' : ' + r.status);
   return createImageBitmap(await r.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
 }
@@ -164,7 +198,7 @@ async function loadFineFor(l, x, y, lonW, latN, size) {
 async function fetchFine(L, x, y, idx) {
   if (L > FL1) {
     const e = idx.get(`${L}/${x}/${y}`);
-    const r = await netFetch(e.url, { headers: { Range: `bytes=${e.start}-${e.start + e.len - 1}` } });
+    const r = await netFetch(e.url, { headers: { Range: `bytes=${e.start}-${e.start + e.len - 1}` } }, null, [L, x, y]);
     if (!r.ok) throw httpError(r);
     const bmp = await createImageBitmap(new Blob([await r.arrayBuffer()], { type: 'image/webp' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
     return { px: pixelsOf(bmp), step: e.step };
@@ -173,7 +207,7 @@ async function fetchFine(L, x, y, idx) {
   const head = await packHead(rx, ry);
   const o = 8 + 12 * (FBASE[d] + (y - ry * s) * s + (x - rx * s));
   const start = head.getUint32(o, true), len = head.getUint32(o + 4, true), step = head.getUint16(o + 8, true);
-  const r = await netFetch(`${FINE_URL}r${rx}_${ry}.bin`, { headers: { Range: `bytes=${start}-${start + len - 1}` } });
+  const r = await netFetch(`${FINE_URL}r${rx}_${ry}.bin`, { headers: { Range: `bytes=${start}-${start + len - 1}` } }, null, [L, x, y]);
   if (!r.ok) throw httpError(r);
   const blob = new Blob([await r.arrayBuffer()], { type: 'image/webp' });
   const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
@@ -183,8 +217,8 @@ function loadFine(L, x, y, idx) {
   const key = `${L}/${x}/${y}`, e = fine.get(key);
   if (e) { if (!(e instanceof Promise)) e.last = frame; return e instanceof Promise ? e : Promise.resolve(e); }
   const p = (async () => {
-    const parent = L > FL0 ? await loadFine(L - 1, x >> 1, y >> 1, idx) : null;
-    const { px, step } = await fetchFine(L, x, y, idx);
+    // Le parent ne sert qu'au décodage : les deux téléchargements partent ensemble, pas l'un après l'autre.
+    const [parent, { px, step }] = await Promise.all([L > FL0 ? loadFine(L - 1, x >> 1, y >> 1, idx) : null, fetchFine(L, x, y, idx)]);
     const h = new Float32Array(FN * FN);
     if (!parent) for (let i = 0; i < h.length; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] - 10000;
     else {
@@ -520,7 +554,7 @@ function acquire(kind, l, x, y) {
   if (!e) {
     e = { key, refs: 0, tex: null, dead: false };
     const url = kind === 'k' ? CTX_URL(l, x, y) : kind === 'i' ? HIRISE_URL(l, x, y) : `${DATA}${key}.webp`;
-    e.promise = loadBitmap(url, kind === 'k' || kind === 'i').then(bmp => {
+    e.promise = loadBitmap(url, kind === 'k' || kind === 'i', () => !e.dead, [l, x, y]).then(bmp => {
       if (e.dead) { bmp.close(); return e; }
       if (kind === 'k' || kind === 'i') { e.tex = maskedTexture(bmp); return e; }
       const t = new THREE.Texture(bmp);
@@ -642,6 +676,8 @@ class Node {
       if (this.gen !== gen || this.state !== LOADING) return;
       this.hi = this.l > HL ? r[nr] : null;
       this.fine = nf >= 0 ? r[nf] : null;
+      // Relief fin demandé mais pas reçu (R2 a refusé ou n'a pas répondu) : on le redemandera, tuile affichée.
+      this.fineRetry = nf >= 0 && !this.fine ? performance.now() + 3000 : 0;
       buildQueue.push(this);
     })
       .catch(() => { if (this.gen !== gen || this.state !== LOADING) return; this.dispose(); this.retry = performance.now() + 4000; });
@@ -677,6 +713,7 @@ class Node {
       hh[k] = hh[s]; skirt[k] = 1; k++;
     }
     this.hAvg = sum / (n * n);
+    this.grid = hh;                    // altitudes des sommets, pour suivre au sol le relief tel qu'il est dessiné
     const skirtLen = this.size * DEG * R * 0.03 + 1.5;
     const g = new THREE.BufferGeometry();
     g.setIndex(quadIndex);
@@ -710,6 +747,24 @@ class Node {
     this.fine = null;
     this.state = READY;
   }
+  /** Le relief fin arrive après coup : la tuile est reconstruite avec lui, en gardant ses images. */
+  retryFine() {
+    this.fineRetry = 0;
+    const gen = this.gen;
+    loadFineFor(this.l, this.x, this.y, this.lonW, this.latN, this.size).then(f => {
+      if (this.gen !== gen || this.state !== READY) return;
+      scene.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh = null;
+      if (this.fineRef) { this.fineRef.refs--; this.fineRef = null; }
+      const i = shown.indexOf(this);
+      if (i >= 0) shown.splice(i, 1);
+      this.fine = f; this.state = LOADING;
+      this.build();
+    }).catch(() => {
+      // Quatre essais au plus, de plus en plus espacés : un relief absent du serveur ne fait pas tourner la boucle.
+      this.fineTries = (this.fineTries || 0) + 1;
+      if (this.gen === gen && this.fineTries < 4) this.fineRetry = performance.now() + 6000 * this.fineTries;
+    });
+  }
   dispose() {
     this.gen = (this.gen || 0) + 1;
     if (this.children) { for (const c of this.children) c.dispose(); this.children = null; }
@@ -717,19 +772,26 @@ class Node {
     if (this.res) { this.res.forEach(e => e && release(e)); this.res = null; }
     this.hiPromise = null;
     if (this.fineRef) { this.fineRef.refs--; this.fineRef.last = frame; this.fineRef = null; }
-    this.state = NONE; this.hi = null; this.fine = null;
+    this.state = NONE; this.hi = null; this.fine = null; this.grid = null;
   }
 }
 
 const roots = [new Node(0, 0, 0), new Node(0, 1, 0)];
 const frustum = new THREE.Frustum(), projScreen = new THREE.Matrix4();
 let shown = [], camLat = 0, camLon = 0, camDist = 1e4, camAgl = 1e4, focalPx = 1000, horizon = Math.PI;
+netNear = ([L, x, y]) => {           // écart caméra–case, compté en tailles de case (une case et ses sœurs passent tôt), et à égalité la plus grossière
+  const s = 180 / 2 ** L, latN = 90 - y * s, lonW = -180 + x * s;
+  const dLat = Math.max(0, latN - s - camLat, camLat - latN), dl = wrap180(camLon - lonW - s / 2);
+  const dLon = Math.max(0, Math.abs(dl) - s / 2) * Math.cos(camLat * DEG);
+  return Math.hypot(dLat, dLon) / s + L * 1e-6;
+};
 
+const dV = new THREE.Vector3();
 function distanceTo(n) {
   const dl = wrap180(camLon - n.lonC), half = n.size / 2;
   if (Math.abs(dl) <= half && camLat <= n.latN && camLat >= n.latN - n.size) return camAgl;
-  dirOf(clamp(camLat, n.latN - n.size, n.latN), n.lonC + clamp(dl, -half, half), tmpV).multiplyScalar(R + shared.uEx.value * n.hAvg);
-  return Math.max(tmpV.distanceTo(camera.position), camAgl);
+  dirOf(clamp(camLat, n.latN - n.size, n.latN), n.lonC + clamp(dl, -half, half), dV).multiplyScalar(R + shared.uEx.value * n.hAvg);
+  return Math.max(dV.distanceTo(camera.position), camAgl);
 }
 const culled = n => n.l > 0 && (Math.acos(clamp(n.dir.dot(tmpV2), -1, 1)) - n.ang > horizon || !frustum.intersectsSphere(n.sphere));
 const wantsSplit = n => n.l < MAXL && n.texel / distanceTo(n) * focalPx > DETAIL;
@@ -752,11 +814,50 @@ function visit(n) {
     for (const c of ch) preload(c);
   }
   n.mesh.visible = true; shown.push(n);
+  if (n.fineRetry && performance.now() > n.fineRetry && !fineOff()) n.retryFine();
 }
 function prune(n) {
   if (!n.children) return;
   if (n.children.every(c => c.last < frame - 240)) { for (const c of n.children) c.dispose(); n.children = null; }
   else for (const c of n.children) prune(c);
+}
+/** Altitude (km) du sol tel qu'il est dessiné, sous (lat, lon) : la tuile affichée là, et le triangle de son maillage.
+    Elle peut différer de heightAt (une tuile construite avant l'arrivée d'un relief plus fin) : au sol, c'est elle
+    que les yeux suivent, pour ne jamais passer sous ce qu'on voit. null si rien n'est encore construit. */
+function shownNode(lat, lon) {
+  lon = wrap180(lon);
+  let n = roots[lon < 0 ? 0 : 1];
+  const inside = c => lat <= c.latN && lat >= c.latN - c.size && lon >= c.lonW && lon <= c.lonW + c.size;
+  while (n.children && n.children.every(c => c.state === READY) && wantsSplit(n)) {
+    const c = n.children.find(inside);
+    if (!c) break;
+    n = c;
+  }
+  return n.state === READY && n.grid ? n : null;
+}
+const sA = new THREE.Vector3(), sB = new THREE.Vector3(), sC = new THREE.Vector3(), sN = new THREE.Vector3(), sU = new THREE.Vector3();
+/** Rayon (km) du sol tel qu'il est dessiné sous (lat, lon) : le triangle plat du maillage, à l'exagération ex. */
+function shownRadius(lat, lon, ex) {
+  lon = wrap180(lon);
+  const n = shownNode(lat, lon);
+  if (!n) return null;
+  const g = n.grid, N = SEG + 1, sea = shared.uSea.value;
+  const fx = clamp((lon - n.lonW) / n.size * SEG, 0, SEG), fy = clamp((n.latN - lat) / n.size * SEG, 0, SEG);
+  const i = Math.min(fx | 0, SEG - 1), j = Math.min(fy | 0, SEG - 1);
+  const vert = (ii, jj, out) => dirOf(n.latN - n.size * jj / SEG, n.lonW + n.size * ii / SEG, out).multiplyScalar(R + ex * Math.max(g[jj * N + ii], sea));
+  // Mêmes triangles que quadIndex : (a, c, b) et (b, c, d), séparés par la diagonale b–c.
+  if ((fx - i) + (fy - j) <= 1) { vert(i, j, sA); vert(i + 1, j, sB); vert(i, j + 1, sC); }
+  else { vert(i + 1, j + 1, sA); vert(i + 1, j, sB); vert(i, j + 1, sC); }
+  sN.copy(sB).sub(sA).cross(sC.sub(sA));
+  dirOf(lat, lon, sU);
+  const den = sN.dot(sU);
+  return Math.abs(den) < 1e-12 ? null : sN.dot(sA) / den;
+}
+/** Rayon du sol sous (lat, lon). Au sol, celui qui est dessiné (s'il est construit) : la marche, la visée, les repères
+    et la mesure suivent tous ce qu'on voit. Sinon, les données. */
+function groundR(lat, lon, ex = shared.uEx.value) {
+  const r = walk.on ? shownRadius(lat, lon, ex) : null;
+  return r ?? R + ex * surfaceAt(lat, lon);
 }
 function selectTiles() {
   for (const n of shown) n.mesh.visible = false;
@@ -873,6 +974,7 @@ function userMoved() { view.rate = 14; view.snap = null; }
 /** Surface sur laquelle on vole : le sol, ou la mer là où elle le recouvre. */
 const surfaceAt = (lat, lon) => Math.max(heightAt(lat, lon), shared.uSea.value);
 function flyTo(lat, lon, dist, keepHeading = false, heading = 0) {
+  if (walk.on) dropGround();             // un vol (nom, repère, vue globale) part de la vue orbitale au-dessus de nous
   if (keepHeading) {
     const up = AY.clone().applyQuaternion(view.qGoal), f = AZ.clone().negate().applyQuaternion(view.qGoal);
     const e = new THREE.Vector3(0, 1, 0).cross(up).normalize(), n = up.clone().cross(e);
@@ -899,12 +1001,12 @@ function castTerrain(ro, rd, maxT = 2e4) {
   let prev = t;
   for (let i = 0; i < 1500 && t <= tEnd; i++) {
     tmpV.copy(ro).addScaledVector(rd, t);
-    const gap = tmpV.length() - (R + ex * surfaceAt(latOf(tmpV), lonOf(tmpV)));
+    const gap = tmpV.length() - groundR(latOf(tmpV), lonOf(tmpV), ex);
     if (gap <= 0) {
       let lo = prev, hi = t;
       for (let k = 0; k < 10; k++) {
         const mid = (lo + hi) / 2; tmpV.copy(ro).addScaledVector(rd, mid);
-        if (tmpV.length() - (R + ex * surfaceAt(latOf(tmpV), lonOf(tmpV))) > 0) lo = mid; else hi = mid;
+        if (tmpV.length() - groundR(latOf(tmpV), lonOf(tmpV), ex) > 0) lo = mid; else hi = mid;
       }
       return hi;
     }
@@ -967,23 +1069,158 @@ function flyByKeys(dt) {
   if (f || r || u || yaw || pitch) userMoved();
 }
 
+/* ───────────── Observateur au sol ─────────────
+   On désigne un point, la caméra y descend (2 s) et se pose à 1,8 m, à l'horizontale, cap conservé. Au sol, le relief
+   est à ×1 ; glisser fait regarder autour, WASD / flèches / joystick font marcher. « Repartir » remonte en orbite.
+   La verticale et le cap sont des vecteurs : la marche reste juste près des pôles. Le pivot orbital (view) n'est pas
+   touché pendant ce temps : on le replace au-dessus du point en repartant. */
+
+const EYE = 0.0018, WALK_SPEED = 0.0015, TRANS_S = 2, UP_DIST = 20, PITCH_MAX = 85 * DEG;
+const walk = {
+  on: false, trans: null, h: EYE, up: new THREE.Vector3(0, 1, 0), fwd: new THREE.Vector3(0, 0, -1), pitch: 0, eye: R,
+  prevEx: 3, joy: new THREE.Vector2(),
+};
+const wP = new THREE.Vector3(), wL = new THREE.Vector3(), wR = new THREE.Vector3(), wU = new THREE.Vector3(), wQ = new THREE.Quaternion();
+const groundUnder = (v, ex) => groundR(latOf(v), lonOf(v), ex);
+/** Pose au sol (position et orientation) au rayon r, d'après walk.up, walk.fwd, walk.pitch. */
+function walkPose(r, outP, outQ) {
+  outP.copy(walk.up).multiplyScalar(r);
+  wL.copy(walk.fwd).multiplyScalar(Math.cos(walk.pitch)).addScaledVector(walk.up, Math.sin(walk.pitch));
+  wR.copy(wL).cross(walk.up).normalize();
+  wU.copy(wR).cross(wL);
+  return outQ.setFromRotationMatrix(mTmp.makeBasis(wR, wU, wL.negate()));
+}
+/** Courbe d'approche : la distance restante décroît de façon géométrique, de d0 à presque rien (rem : 1 → 0). */
+function remaining(e, d0) {
+  const r = Math.min(1, 0.0005 / Math.max(d0, 1e-9));
+  return r >= 1 ? 1 - e : (r ** e - r) / (1 - r);
+}
+function setEx(v) { shared.uEx.value = v; sEx.value = v; syncPanel(); }
+/** Se poser au point (lat, lon). */
+function land(lat, lon) {
+  if (!walk.on) walk.prevEx = shared.uEx.value;
+  const up = dirOf(lat, lon);
+  camera.getWorldDirection(wL).addScaledVector(up, -up.dot(wL));
+  if (wL.lengthSq() < 1e-6) wL.set(0, 1, 0).applyQuaternion(camera.quaternion).addScaledVector(up, -up.dot(wL));
+  if (wL.lengthSq() < 1e-6) wL.set(0, 1, 0).cross(up);
+  if (wL.lengthSq() < 1e-6) wL.set(1, 0, 0);
+  walk.up.copy(up); walk.fwd.copy(wL).normalize(); walk.pitch = 0;
+  walk.trans = { kind: 'down', t: 0, from: camera.position.clone(), fromQ: camera.quaternion.clone(), fromEx: shared.uEx.value };
+  walk.on = true; walk.joy.set(0, 0); keys.clear(); view.vel.set(0, 0);
+  syncGround();
+}
+/** Le pivot orbital au-dessus de l'endroit où l'on est, cap conservé, à UP_DIST km et à l'exagération ex. */
+function orbitAbove(ex) {
+  const lat = latOf(walk.up), lon = lonOf(walk.up);
+  const e = wR.set(0, 1, 0).cross(walk.up);
+  if (e.lengthSq() < 1e-10) e.set(0, 0, -1);
+  e.normalize();
+  const n = wU.copy(walk.up).cross(e);
+  view.q.copy(rigAt(lat, lon, Math.atan2(walk.fwd.dot(e), walk.fwd.dot(n)))); view.qGoal.copy(view.q);
+  view.rP = view.rPGoal = R + ex * surfaceAt(lat, lon);
+  view.dist = view.distGoal = UP_DIST;
+  view.tilt = view.tiltGoal = 0;
+  view.onGround = true; view.vel.set(0, 0); view.rate = 3; view.snap = null;
+}
+/** Repartir : remonte en douceur vers la vue orbitale au-dessus du point, et rend l'exagération d'avant. */
+function leaveGround() {
+  if (!walk.on || walk.trans?.kind === 'up') return;
+  orbitAbove(walk.prevEx);
+  walk.trans = { kind: 'up', t: 0, from: camera.position.clone(), fromQ: camera.quaternion.clone(), fromEx: shared.uEx.value };
+  walk.joy.set(0, 0); keys.clear();
+  syncGround();
+}
+/** Quitte le sol tout de suite (un vol commence). */
+function dropGround() {
+  orbitAbove(walk.prevEx);
+  walk.on = false; walk.trans = null; walk.joy.set(0, 0);
+  setEx(walk.prevEx);
+  syncGround();
+}
+/** Regarder autour au sol : dx vers la droite, dy vers le bas, en radians. */
+function walkLook(dx, dy) {
+  if (!walk.on || walk.trans) return;
+  walk.fwd.applyAxisAngle(walk.up, -dx).normalize();
+  walk.pitch = clamp(walk.pitch - dy, -PITCH_MAX, PITCH_MAX);
+}
+function walkByInput(dt) {
+  const has = c => keys.has(c) ? 1 : 0;
+  let f = has('KeyW') + has('ArrowUp') - has('KeyS') - has('ArrowDown') + walk.joy.y;
+  let r = has('KeyD') + has('ArrowRight') - has('KeyA') - has('ArrowLeft') + walk.joy.x;
+  const len = Math.hypot(f, r);
+  if (len < 1e-3) return;
+  if (len > 1) { f /= len; r /= len; }
+  const fast = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 4 : 1;
+  const step = WALK_SPEED * fast * dt * Math.min(len, 1);
+  wR.copy(walk.fwd).cross(walk.up);                                  // la droite
+  wL.copy(walk.fwd).multiplyScalar(f).addScaledVector(wR, r).normalize();
+  wP.copy(walk.up).cross(wL).normalize();                            // axe : on fait rouler la verticale vers l'avant
+  wQ.setFromAxisAngle(wP, step / walk.eye);
+  walk.up.applyQuaternion(wQ).normalize();
+  walk.fwd.applyQuaternion(wQ).addScaledVector(walk.up, -walk.up.dot(walk.fwd)).normalize();
+}
+const tP = new THREE.Vector3(), tQ = new THREE.Quaternion();
+/** Caméra en mode sol : transition (descente ou remontée) ou marche. */
+function groundCamera(dt) {
+  const tr = walk.trans;
+  if (!tr) {
+    walkByInput(dt);
+    const g = groundUnder(walk.up, shared.uEx.value);
+    walk.eye += (g + walk.h - walk.eye) * (1 - Math.exp(-dt * 12));      // un relief plus fin qui arrive ne fait pas sauter la vue
+    walk.eye = Math.max(walk.eye, g + 0.0005);
+    walkPose(walk.eye, camera.position, camera.quaternion);
+    return;
+  }
+  tr.t += dt;
+  const s = clamp(tr.t / TRANS_S, 0, 1), e = s * s * (3 - 2 * s);
+  if (tr.kind === 'down') {
+    setEx(tr.fromEx + (1 - tr.fromEx) * e);
+    const g = groundUnder(walk.up, shared.uEx.value);
+    walkPose(g + walk.h, tP, tQ);
+    camera.position.copy(tP).addScaledVector(wP.copy(tr.from).sub(tP), remaining(e, tr.from.distanceTo(tP)));
+    camera.quaternion.copy(tr.fromQ).slerp(tQ, e);
+    if (s >= 1) { walk.trans = null; walk.eye = g + walk.h; syncGround(); }
+  } else {
+    const ex = tr.fromEx + (walk.prevEx - tr.fromEx) * e;
+    setEx(ex);
+    view.rP = view.rPGoal = R + ex * surfaceAt(view.lat, view.lon);
+    orbitCamera(0);
+    tP.copy(camera.position); tQ.copy(camera.quaternion);
+    camera.position.copy(tr.from).addScaledVector(wP.copy(tP).sub(tr.from), remaining(1 - e, tr.from.distanceTo(tP)));   // lent au départ, puis de plus en plus vite
+    camera.quaternion.copy(tr.fromQ).slerp(tQ, e);
+    if (s >= 1) { walk.on = false; walk.trans = null; setEx(walk.prevEx); syncGround(); }
+  }
+  // Ne jamais passer sous le sol en route (le relief change d'exagération pendant le trajet).
+  const g = groundUnder(camera.position, shared.uEx.value), low = g + EYE * 0.5 - camera.position.length();
+  if (low > 0) camera.position.setLength(g + EYE * 0.5);
+}
+
 function updateCamera(dt) {
   // Vu de loin, c'est Mars qui tourne sous un Soleil fixe ; au sol, c'est le Soleil qui traverse le ciel.
   const spin = dt * sun.speed * 2 * Math.PI / SOL;
   sun.lon = wrap180(sun.lon - spin / DEG);
-  const follow = smooth(400, 3000, view.dist);
-  if (follow > 0 && spin) {
-    qTmp.setFromAxisAngle(AY, -spin * follow);
-    view.q.premultiply(qTmp); view.qGoal.premultiply(qTmp);
+  if (walk.on) groundCamera(dt);
+  else {
+    const follow = smooth(400, 3000, view.dist);
+    if (follow > 0 && spin) {
+      qTmp.setFromAxisAngle(AY, -spin * follow);
+      view.q.premultiply(qTmp); view.qGoal.premultiply(qTmp);
+    }
+    flyByKeys(dt);
+    // Vol vers un lieu : le pivot vise le sol d'arrivée, recalé à mesure que le relief s'affine. Les reliefs survolés
+    // soulèvent la caméra en chemin (plus bas), sans la laisser perchée à l'arrivée. Tout geste y met fin.
+    if (view.snap) view.rPGoal = R + shared.uEx.value * surfaceAt(view.snap.lat, view.snap.lon);
+    if (view.vel.lengthSq() > 1e-12) {
+      pan(view.vel.x * dt, view.vel.y * dt);
+      view.vel.multiplyScalar(Math.exp(-dt * 4));
+    } else view.vel.set(0, 0);           // élan négligeable : arrêté net
+    orbitCamera(dt);
   }
-  flyByKeys(dt);
-  // Vol vers un lieu : le pivot vise le sol d'arrivée, recalé à mesure que le relief s'affine. Les reliefs survolés
-  // soulèvent la caméra en chemin (plus bas), sans la laisser perchée à l'arrivée. Tout geste y met fin.
-  if (view.snap) view.rPGoal = R + shared.uEx.value * surfaceAt(view.snap.lat, view.snap.lon);
-  if (view.vel.lengthSq() > 1e-12) {
-    pan(view.vel.x * dt, view.vel.y * dt);
-    view.vel.multiplyScalar(Math.exp(-dt * 4));
-  }
+  finishCamera();
+}
+
+/** Caméra orbitale : le pivot, la distance et l'inclinaison rejoignent leurs cibles. */
+function orbitCamera(dt) {
   const k = 1 - Math.exp(-dt * view.rate);
   view.q.slerp(view.qGoal, k);
   view.dist = Math.exp(Math.log(view.dist) + (Math.log(view.distGoal) - Math.log(view.dist)) * k);
@@ -1003,21 +1240,38 @@ function updateCamera(dt) {
     camera.position.setLength(ground + CLEAR);
     view.rP += lift; view.rPGoal += lift; vT.addScaledVector(vUp, lift);
   }
-  camDist = camera.position.length(); camAgl = camDist - ground;
   camera.up.copy(vFwd).multiplyScalar(ct).addScaledVector(vUp, st);
   camera.lookAt(vT);
-  camera.near = clamp(camAgl * 0.12, 0.006, 3000);
-  camera.far = camDist + R * 1.2;
+}
+
+/* Fin commune : mesures de la caméra, plans de coupe, Soleil et ciel.
+   Au sol, near descend à 0,3 m. La précision du tampon de profondeur vaut environ d² / (near × 2²⁴) à la distance d :
+   elle dépend de near, presque pas de far (0,2 m à 1 km, mais 2 km à 100 km). Le terrain est donc dessiné en deux
+   tranches (voir renderFrame), et far s'arrête là où aucun relief ne peut plus dépasser l'horizon. */
+let skyFar = 1e4;
+function finishCamera() {
+  const ex = shared.uEx.value;
+  camLat = latOf(camera.position); camLon = lonOf(camera.position);
+  camDist = camera.position.length(); camAgl = camDist - (walk.on ? groundUnder(camera.position, ex) : R + ex * surfaceAt(camLat, camLon));
+  skyFar = camDist + R * 1.2;
+  if (walk.on) {
+    const rMin = R - 9 * ex;
+    camera.near = clamp(camAgl * 0.12, 0.0003, 3000);
+    camera.far = Math.min(skyFar, Math.sqrt(Math.max(camDist * camDist - rMin * rMin, 0)) + Math.sqrt((R + 22 * ex) ** 2 - rMin * rMin));
+  } else {
+    camera.near = clamp(camAgl * 0.12, 0.006, 3000);
+    camera.far = skyFar;
+  }
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
   if (camAgl < 2500) { const [tx, ty] = hiKey(camLat, camLon); loadHi(tx, ty).catch(() => {}); }
-  if (view.dist < 2500) { const [tx, ty] = hiKey(view.lat, view.lon); loadHi(tx, ty).catch(() => {}); }
+  if (!walk.on && view.dist < 2500) { const [tx, ty] = hiKey(view.lat, view.lon); loadHi(tx, ty).catch(() => {}); }
 
   const dec = Math.asin(Math.sin(TILT) * Math.sin(sun.ls * DEG)) / DEG;
   dirOf(dec, sun.lon, shared.uSun.value);
   shared.uCam.value.copy(camera.position);
   shared.uHs.value = 11 * (0.5 + 0.5 * ex);
-  const mid = Math.sqrt(camera.near * camera.far);
+  const mid = Math.sqrt(camera.near * skyFar);         // la passe du ciel garde son far : l'atmosphère se voit loin
   skyRoot.position.copy(camera.position); skyRoot.scale.setScalar(mid); skyRoot.rotation.y = sun.lon * DEG;
   sunMesh.position.copy(camera.position).addScaledVector(shared.uSun.value, mid);
   sunMesh.quaternion.copy(camera.quaternion); sunMesh.scale.setScalar(mid * 0.42);
@@ -1064,7 +1318,7 @@ canvas.addEventListener('pointerdown', e => {
   const mode = e.button === 2 || e.button === 1 || e.ctrlKey ? 'orbit' : e.shiftKey || view.look ? 'look' : 'pan';
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mode });
   canvas.classList.add('drag'); canvas.focus({ preventScroll: true });
-  anchor();
+  if (!walk.on) anchor();
   moved = 0; lastMoveT = performance.now(); pinch = null;
   userMoved();
 });
@@ -1073,6 +1327,7 @@ canvas.addEventListener('pointermove', e => {
   if (!p) return;
   const dx = e.clientX - p.x, dy = e.clientY - p.y;
   p.x = e.clientX; p.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
+  if (walk.on) { if (pointers.size === 1) walkLook(-dx / cssFocal(), -dy / cssFocal()); return; }    // au sol : regarder autour
   if (pointers.size === 1) {
     if (p.mode === 'orbit') orbit(dx * 0.005, -dy * 0.005);
     else if (p.mode === 'look') lookAround(-dx / cssFocal(), -dy / cssFocal());
@@ -1104,7 +1359,7 @@ function pointerEnd(e) {
     const l = labelAt(x, y);
     if (l) { l.go(); lastTap = 0; return; }
   }
-  if (e.type === 'pointerup' && e.pointerType !== 'mouse' && moved < 12 && !pointers.size) {
+  if (e.type === 'pointerup' && e.pointerType !== 'mouse' && moved < 12 && !pointers.size && !walk.on) {
     if (now - lastTap < 320 && Math.hypot(e.clientX - tapX, e.clientY - tapY) < 30) { goTo(e.clientX, e.clientY); lastTap = 0; }
     else { lastTap = now; tapX = e.clientX; tapY = e.clientY; }
   }
@@ -1112,10 +1367,11 @@ function pointerEnd(e) {
 canvas.addEventListener('pointerup', pointerEnd);
 canvas.addEventListener('pointercancel', pointerEnd);
 canvas.addEventListener('contextmenu', e => e.preventDefault());
-canvas.addEventListener('dblclick', e => { if (!tool) goTo(e.clientX, e.clientY); });
+canvas.addEventListener('dblclick', e => { if (!tool && !walk.on) goTo(e.clientX, e.clientY); });
 canvas.addEventListener('wheel', e => {
   view.snap = null;
   e.preventDefault();
+  if (walk.on) return;                 // au sol, on marche : pas de zoom
   const now = performance.now();
   if (now - lastWheel > 400) anchor();
   lastWheel = now;
@@ -1128,9 +1384,10 @@ addEventListener('keydown', e => {
   if (e.key === 'Escape' && tool && !(e.target instanceof HTMLInputElement)) { setTool(null); return; }
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement && e.code === 'Space' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (FLY_KEYS.has(e.code)) {
-    if (!keys.has(e.code) && !e.code.startsWith('Shift') && !e.code.startsWith('Arrow') && !keys.size) anchor();
+    if (!walk.on && !keys.has(e.code) && !e.code.startsWith('Shift') && !e.code.startsWith('Arrow') && !keys.size) anchor();
     keys.add(e.code); e.preventDefault();
-  } else if (e.key === '+' || e.key === '=') { view.distGoal = Math.max(MIN_DIST, view.distGoal * 0.8); userMoved(); }
+  } else if (walk.on) return;
+  else if (e.key === '+' || e.key === '=') { view.distGoal = Math.max(MIN_DIST, view.distGoal * 0.8); userMoved(); }
   else if (e.key === '-') { view.distGoal = Math.min(MAX_DIST, view.distGoal * 1.25); userMoved(); }
 });
 addEventListener('keyup', e => keys.delete(e.code));
@@ -1165,9 +1422,24 @@ const labels = PLACES.map(([name, lat, lon, far, site]) => {
   labelBox.appendChild(el);
   const w = el.offsetWidth;
   el.style.display = 'none';
-  return { el, lat, lon, far, go, dir: dirOf(lat, lon), on: false, x: 0, y: 0, w };
+  return { el, lat, lon, far, site: !!site, go, dir: dirOf(lat, lon), on: false, x: 0, y: 0, w };
 });
-let namesOn = true;
+// Noms par famille : sites d'atterrissage (ambre) et reliefs (bleu). Préférence gardée sous sa propre clé, jamais
+// sous celle des repères ; les champs qu'on ne connaît pas (une version future) sont gardés tels quels.
+const PREF_KEY = 'satsky.mars.prefs';
+const names = { sites: true, relief: true };
+try {
+  const j = JSON.parse(localStorage.getItem(PREF_KEY) || 'null');
+  if (j && typeof j === 'object' && !Array.isArray(j)) for (const k of ['sites', 'relief']) if (typeof j[k] === 'boolean') names[k] = j[k];
+} catch { /* stockage indisponible ou illisible : noms affichés */ }
+function savePrefs() {
+  try {
+    const raw = localStorage.getItem(PREF_KEY), j = raw ? JSON.parse(raw) : {};
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return;       // contenu inattendu : on ne l'écrase pas
+    j.sites = names.sites; j.relief = names.relief;
+    localStorage.setItem(PREF_KEY, JSON.stringify(j));
+  } catch { /* stockage plein, interdit ou illisible : le réglage vaut pour la visite */ }
+}
 // Priorité dans l'ordre de la liste : un nom qui en chevaucherait un autre déjà placé s'efface.
 const byRank = labels;
 // Les noms ne captent pas la souris (ils gêneraient les glissers) : un clic bref sur le canevas cherche le nom dessous.
@@ -1179,10 +1451,10 @@ function updateLabels(w, h) {
   const ex = shared.uEx.value;
   placed.length = 0;
   for (const l of byRank) {
-    let on = namesOn && view.dist < l.far;
+    let on = (l.site ? names.sites : names.relief) && (walk.on ? camAgl : view.dist) < l.far;
     if (on) {
       tmpV.copy(l.dir).multiplyScalar(R + ex * Math.max(sampleLow(l.lat, l.lon), shared.uSea.value));
-      on = tmpV.dot(tmpV2.copy(camera.position).sub(tmpV)) > 0;       // devant l'horizon
+      on = inSight(tmpV);                                           // devant l'horizon
       if (on) {
         tmpV.project(camera);
         on = tmpV.z < 1 && Math.abs(tmpV.x) < 1.05 && Math.abs(tmpV.y) < 1.05;
@@ -1202,7 +1474,8 @@ function updateLabels(w, h) {
 const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }), nf1 = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const fmtKm = v => (Math.abs(v) < 100 ? nf1.format(v) : nf.format(v)) + ' km';
 const fmtPos = (lat, lon) => `${nf1.format(Math.abs(lat))}° ${lat >= 0 ? 'N' : 'S'}, ${nf1.format(Math.abs(lon))}° ${lon >= 0 ? 'E' : 'O'}`;
-const localHour = () => ((12 + wrap180(view.lon - sun.lon) / 15) % 24 + 24) % 24;
+const hereLon = () => walk.on ? camLon : view.lon;
+const localHour = () => ((12 + wrap180(hereLon() - sun.lon) / 15) % 24 + 24) % 24;
 const fmtHour = h => `${Math.floor(h)} h ${String(Math.floor(h % 1 * 60)).padStart(2, '0')}`;
 const SEASONS = ['printemps au nord', 'été au nord', 'automne au nord', 'hiver au nord'];
 const SPEEDS = [[0, 'Rotation arrêtée'], [1, 'Rotation réelle'], [300, 'Rotation ×300'], [3000, 'Rotation ×3000']];
@@ -1239,11 +1512,15 @@ sTerra.addEventListener('input', () => setTerra(+sTerra.value / 100));
 shared.uEx.value = +sEx.value; sun.ls = +sLs.value;
 setTerra(+sTerra.value / 100);
 let sunDrag = false;
-sSun.addEventListener('input', () => { sun.lon = wrap180(view.lon - (+sSun.value - 12) * 15); });
+sSun.addEventListener('input', () => { sun.lon = wrap180(hereLon() - (+sSun.value - 12) * 15); });
 sSun.addEventListener('pointerdown', () => { sunDrag = true; });
 addEventListener('pointerup', () => { sunDrag = false; });
 $('bSpeed').addEventListener('click', () => { sun.speed = SPEEDS[(SPEEDS.findIndex(s => s[0] === sun.speed) + 1) % SPEEDS.length][0]; syncPanel(); });
-$('bNames').addEventListener('click', e => { namesOn = !namesOn; e.currentTarget.setAttribute('aria-pressed', namesOn); });
+for (const [id, k] of [['bSites', 'sites'], ['bRelief', 'relief']]) {
+  const b = $(id);
+  b.setAttribute('aria-pressed', names[k]);
+  b.addEventListener('click', () => { names[k] = !names[k]; b.setAttribute('aria-pressed', names[k]); savePrefs(); });
+}
 const pivotNow = () => { anchor(); const v = tmpV.copy(AY).applyQuaternion(view.qGoal); return [latOf(v), lonOf(v)]; };
 $('bGlobe').addEventListener('click', () => { const [la, lo] = pivotNow(); view.tiltGoal = 0; flyTo(la, lo, HOME.dist); });
 $('bNorth').addEventListener('click', () => { const [la, lo] = pivotNow(); flyTo(la, lo, 0); if (view.onGround) view.tiltGoal = 0; });
@@ -1284,23 +1561,52 @@ const savePins = () => {
   } catch { /* stockage plein ou interdit : les repères restent affichés pour la visite */ }
 };
 const measure = [];                 // points de la mesure en cours : { lat, lon }
-let tool = null;                    // null, 'pin' ou 'ruler'
-const tools = $('tools'), bPin = $('bPin'), bRuler = $('bRuler'), pinList = $('pins');
+let tool = null;                    // null, 'pin', 'ruler' ou 'land'
+const tools = $('tools'), bPin = $('bPin'), bRuler = $('bRuler'), bLand = $('bLand'), pinList = $('pins');
 const HINTS = {
   pin: 'Touchez le sol pour poser un repère. Touchez un repère pour le renommer.',
   ruler: 'Touchez des points sur le sol, ou des repères : la distance s’additionne de point en point, par le plus court chemin à la surface.',
 };
+HINTS.land = 'Touchez le sol à l’endroit où vous voulez vous poser.';
 function setTool(t) {
   tool = t;
-  bPin.setAttribute('aria-pressed', t === 'pin'); bRuler.setAttribute('aria-pressed', t === 'ruler');
+  bPin.setAttribute('aria-pressed', t === 'pin'); bRuler.setAttribute('aria-pressed', t === 'ruler'); bLand.setAttribute('aria-pressed', t === 'land');
   tools.hidden = !t;
   if (t) { setPanel(false); $('tHint').textContent = HINTS[t]; }
   $('meas').hidden = t !== 'ruler'; $('pinBox').hidden = t !== 'pin';
   canvas.classList.toggle('pick', !!t);
-  syncMeasure();
+  syncMeasure(); syncGround();
 }
 bPin.addEventListener('click', () => setTool(tool === 'pin' ? null : 'pin'));
 bRuler.addEventListener('click', () => setTool(tool === 'ruler' ? null : 'ruler'));
+bLand.addEventListener('click', () => setTool(tool === 'land' ? null : 'land'));
+
+// Au sol : « Repartir », le joystick (écrans tactiles), et le curseur du relief grisé (il est à ×1 jusqu'au départ).
+const groundBar = $('groundBar'), joy = $('joy'), knob = joy.firstElementChild;
+function syncGround() {
+  groundBar.hidden = !walk.on || walk.trans?.kind === 'up';
+  joy.hidden = !coarse || !walk.on || !!walk.trans || !!tool;     // un outil ouvert occupe le bas de l'écran
+  sEx.disabled = walk.on;
+  if (joy.hidden) { walk.joy.set(0, 0); knob.style.transform = ''; }
+}
+$('bUp').addEventListener('click', leaveGround);
+let joyId = null;
+function joyMove(e) {
+  const r = joy.getBoundingClientRect(), rad = r.width / 2;
+  let x = (e.clientX - r.left - rad) / rad, y = (e.clientY - r.top - rad) / rad;
+  const l = Math.hypot(x, y);
+  if (l > 1) { x /= l; y /= l; }
+  walk.joy.set(x, -y);
+  knob.style.transform = `translate(${(x * rad * 0.6).toFixed(1)}px,${(y * rad * 0.6).toFixed(1)}px)`;
+}
+function joyEnd(e) {
+  if (e.pointerId !== joyId) return;
+  joyId = null; walk.joy.set(0, 0); knob.style.transform = '';
+}
+joy.addEventListener('pointerdown', e => { joyId = e.pointerId; joy.setPointerCapture(e.pointerId); joyMove(e); });
+joy.addEventListener('pointermove', e => { if (e.pointerId === joyId) joyMove(e); });
+joy.addEventListener('pointerup', joyEnd);
+joy.addEventListener('pointercancel', joyEnd);
 $('bUndo').addEventListener('click', () => { measure.pop(); syncMeasure(); });
 $('bClear').addEventListener('click', () => { measure.length = 0; syncMeasure(); });
 
@@ -1348,6 +1654,9 @@ function toolTap(x, y, cx, cy) {
     if (pin) { pin.input.focus(); pin.input.select(); return; }
     const g = groundAt(cx, cy);
     if (g) addPin(g.lat, g.lon);
+  } else if (tool === 'land') {
+    const g = groundAt(cx, cy);
+    if (g) { setTool(null); land(g.lat, g.lon); }
   } else {
     const g = pin ? { lat: pin.lat, lon: pin.lon } : groundAt(cx, cy);
     if (g) { measure.push(g); syncMeasure(); }
@@ -1372,9 +1681,17 @@ renderPins(); syncMeasure();
 const ov = $('ov'), octx = ov.getContext('2d');
 const oP = new THREE.Vector3(), oV = new THREE.Vector3(), oA = new THREE.Vector3(), oB = new THREE.Vector3();
 let ovDirty = false;
+/** Le point P est-il en vue ? De haut : devant son horizon (la caméra au-dessus de son plan tangent).
+    Au sol : la ligne de visée ne passe pas sous le plus bas des deux, à 2 m près (un repère en montée reste visible). */
+function inSight(P) {
+  if (!walk.on) return P.dot(oV.copy(camera.position).sub(P)) > 0;
+  const C = camera.position, d = oV.copy(P).sub(C), l2 = d.lengthSq();
+  const t = l2 > 0 ? clamp(-C.dot(d) / l2, 0, 1) : 0;
+  return oV.multiplyScalar(t).add(C).length() >= Math.min(C.length(), P.length()) - 0.002;
+}
 function project(lat, lon, w, h, out) {
-  dirOf(lat, lon, oP).multiplyScalar(R + shared.uEx.value * surfaceAt(lat, lon));
-  if (oP.dot(oV.copy(camera.position).sub(oP)) <= 0) return false;
+  dirOf(lat, lon, oP).multiplyScalar(groundR(lat, lon));
+  if (!inSight(oP)) return false;
   oV.copy(oP).applyMatrix4(camera.matrixWorldInverse);
   if (oV.z > -camera.near) return false;
   oV.applyMatrix4(camera.projectionMatrix);
@@ -1445,7 +1762,7 @@ function updateHud(now) {
   if (now - hudT < 150) return;
   hudT = now;
   $('hAlt').textContent = fmtKm(camDist - R);
-  $('hAgl').textContent = fmtKm(camAgl);
+  $('hAgl').textContent = Math.abs(camAgl) < 1 ? (Math.abs(camAgl) < 0.01 ? nf1 : nf).format(camAgl * 1000) + ' m' : fmtKm(camAgl);
   $('hPos').textContent = fmtPos(camLat, camLon);
   const lh = localHour();
   $('hTime').textContent = $('vSun').textContent = fmtHour(lh);
@@ -1468,6 +1785,21 @@ function resize() {
   shared.uPix.value = 1 / focalPx;
   stars.material.uniforms.uDpr.value = dpr;
 }
+const setClip = (n, f) => { camera.near = n; camera.far = f; camera.updateProjectionMatrix(); };
+/** Ciel, puis terrain. Au sol, le terrain est dessiné en deux tranches de profondeur, le lointain d'abord :
+    chacune a sa propre précision (0,16 m au bout de la tranche proche, une trentaine de mètres à 700 km). */
+function renderFrame() {
+  const near = camera.near, far = camera.far, S = near * 3000;
+  renderer.clear();
+  setClip(near, skyFar); renderer.render(sky, camera);
+  renderer.clearDepth();
+  if (walk.on && far > S * 1.5) {
+    setClip(S, far); renderer.render(scene, camera);
+    renderer.clearDepth();
+    setClip(near, S * 1.01); renderer.render(scene, camera);
+  } else { setClip(near, far); renderer.render(scene, camera); }
+  setClip(near, far);
+}
 let lastT = 0, running = false;
 const stats = { tiles: 0, fps: 0 };
 function tick(now) {
@@ -1478,10 +1810,7 @@ function tick(now) {
   updateCamera(dt);
   shared.uTime.value = now / 1000;
   selectTiles();
-  renderer.clear();
-  renderer.render(sky, camera);
-  renderer.clearDepth();
-  renderer.render(scene, camera);
+  renderFrame();
   updateLabels(cssW, cssH);
   drawOverlay(cssW, cssH);
   updateHud(now);
@@ -1515,9 +1844,14 @@ canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); $('loadMs
 
 // Pour les tests et la console.
 function probe() {                   // couleur au centre de l'image, juste après un rendu
-  renderer.clear(); renderer.render(sky, camera); renderer.clearDepth(); renderer.render(scene, camera);
+  renderFrame();
   const gl = renderer.getContext(), px = new Uint8Array(4);
   gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
   return [...px];
 }
-window.mars = { probe, fine: fineStat, pins, measure, gcKm, setTool, get tool() { return tool; }, setTerra, anchor, lookAround, keys, get alt() { return camDist - R; }, levels: () => shown.reduce((a, n) => (a[n.l] = (a[n.l] || 0) + 1, a), {}), view, sun, stats, heightAt, sampleLow, flyTo, shared, camera, get agl() { return camAgl; }, get ready() { return running; } };
+function tileUnder() {                 // la tuile dessinée sous la caméra : niveau, relief fin, images
+  const n = shownNode(camLat, camLon), u = n && n.mesh.material.uniforms;
+  return n && { l: n.l, fine: n.fineRef ? n.fineRef.L : null, ctx: u.uK.value, hirise: u.uI.value };
+}
+const onScreen = (lat, lon) => project(lat, lon, innerWidth, innerHeight, [0, 0]);   // le point serait-il dessiné ?
+window.mars = { walk, land, leaveGround, walkLook, tileUnder, groundR, onScreen, probe, fine: fineStat, pins, measure, gcKm, setTool, get tool() { return tool; }, setTerra, anchor, lookAround, keys, get alt() { return camDist - R; }, levels: () => shown.reduce((a, n) => (a[n.l] = (a[n.l] || 0) + 1, a), {}), view, sun, stats, heightAt, sampleLow, flyTo, shared, camera, get agl() { return camAgl; }, get ready() { return running; } };
