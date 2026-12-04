@@ -78,6 +78,7 @@ input[type=range]:disabled{opacity:.4}
 #load{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;background:var(--bg);transition:opacity .6s}
 #load.done{opacity:0;pointer-events:none}
 #load p{margin:0;color:var(--dim);letter-spacing:.08em;max-width:80vw;text-align:center}
+#fileHelp{text-align:center}#fileHelp a{color:var(--ice)}#fileHelp p{margin-top:14px}
 #bar{width:180px;height:2px;background:var(--line)}
 #bar i{display:block;height:100%;width:0;background:var(--amber);transition:width .2s}
 @media (max-width:640px){#hud{font-size:12px;bottom:calc(var(--sb) + 84px)}#joy{bottom:calc(var(--sb) + 170px)}#panel{width:250px}}
@@ -228,9 +229,27 @@ input[type=range]:disabled{opacity:.4}
 <div id="coverageKey" hidden>● Couverture photo HiRISE</div>
 <div id="credit">Relief : NASA MGS / MOLA et ESA / DLR / FU Berlin HRSC, assemblés par l'USGS (200 m par point) ; à Jezero, NASA/JPL/University of Arizona/USGS (HiRISE, 1 m). Terraformation : fiction. Couleur : <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a>, CC BY 4.0. Images de près : NASA/JPL/MSSS/The Murray Lab (CTX) et NASA/JPL/University of Arizona (HiRISE), via <a href="https://astro.arcgis.com/arcgis/rest/services/OnMars/HiRISE/MapServer?f=pjson" target="_blank" rel="noopener">Esri</a> (mosaïque jusqu’en 2018).</div>
 
-<div id="load"><p id="loadMsg">Mars arrive…</p><div id="bar"><i></i></div></div>
+<div id="load">
+  <p id="loadMsg">Mars arrive…</p><div id="bar"><i></i></div>
+  <div id="fileHelp" hidden>
+    <a href="https://thomaspoum.github.io/satsky/mars/">Jouer à Mars en ligne</a>
+    <p>Pour tester cette copie, lance <code>npm run serve</code> dans le dossier du projet et ouvre l’adresse indiquée.</p>
+  </div>
+</div>
 
 <script src="../menu.js?v=6" data-page="mars" data-root="../"></script>
-<script type="module" src="mars.js?v=17"></script>
+<script type="module">
+if (location.protocol === 'file:') {
+  document.getElementById('loadMsg').textContent = 'Ouvre Mars depuis une adresse web pour charger la 3D.';
+  document.getElementById('bar').hidden = true;
+  document.getElementById('fileHelp').hidden = false;
+} else {
+  import('./mars.js?v=17').catch(error => {
+    console.error(error);
+    document.getElementById('loadMsg').textContent = 'Impossible de démarrer la 3D. Recharge la page ou essaie un autre navigateur.';
+    document.getElementById('bar').hidden = true;
+  });
+}
+</script>
 </body>
 </html>
