@@ -1,7 +1,7 @@
 // Deux bandes de crampons sur le maillage visible. On garde les derniers mètres du trajet en mémoire.
 import * as THREE from './three.module.min.js';
 
-export function createTracks(scene) {
+export function createTracks(scene, halfWidth=1.81, halfTread=.29, axleExtent=2.25) {
   const capacity = 672, stride = 8; // deux quadrilatères par tronçon
   const positions = new Float32Array(capacity * stride * 3);
   const uv = new Float32Array(capacity * stride * 2);
@@ -39,7 +39,8 @@ export function createTracks(scene) {
   const mesh = new THREE.Mesh(geom,material);
   mesh.frustumCulled=false; mesh.renderOrder=1; scene.add(mesh);
   const point=new THREE.Vector3(), anchorHeading=new THREE.Vector3();
-  const widths=[-2.10,-1.52,1.52,2.10];
+  const widths=[-halfWidth-halfTread,-halfWidth+halfTread,halfWidth-halfTread,halfWidth+halfTread];
+  const repeatLength=.96*halfTread/.29;
   const anchor=widths.map(()=>new THREE.Vector3()), tip=widths.map(()=>new THREE.Vector3());
   const directions=new Float64Array(positions.length), groundIds=new Float64Array(capacity*stride);
   const versions=new Float64Array(capacity);
@@ -82,7 +83,7 @@ export function createTracks(scene) {
       for(let i=0;i<count;i++) project(i,ground,gridAt,true);
     }
     const direction=Math.sign(speed);
-    point.copy(base).addScaledVector(forward,-direction*.00225);
+    point.copy(base).addScaledVector(forward,-direction*axleExtent*.001);
     for(let i=0;i<4;i++) tip[i].copy(point).addScaledVector(right,widths[i]*.001).normalize();
     if(sign!==direction){
       // Ne pas relier deux essieux lors d'une marche arrière. Une courte manœuvre
@@ -98,7 +99,7 @@ export function createTracks(scene) {
       (end?tip[j]:anchor[j]).toArray(directions,i*3);
       const distance=end?meters:anchorMeter;
       distances.setX(i,distance);
-      coords.setXY(i,edge,(anchorMeter/.96)%1+(distance-anchorMeter)/.96);
+      coords.setXY(i,edge,(anchorMeter/repeatLength)%1+(distance-anchorMeter)/repeatLength);
     }
     project(head,ground,gridAt,true); versions[head]=revision;
     mark(coords,head); mark(distances,head);

@@ -32,6 +32,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1
 #top h1{margin:0;font-size:17px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}
 #hud{position:fixed;left:14px;bottom:calc(var(--sb) + 30px);display:grid;grid-template-columns:auto auto;gap:1px 12px;font-size:13px;pointer-events:none;text-shadow:0 0 4px #000,0 0 2px #000}
 #guideArrow:not([hidden]){display:inline-block;margin-right:.45em}
+#vehicleChoice{margin:0;padding:0;border:0}#vehicleChoice legend{margin-bottom:5px;font-weight:600}#vehicleChoice label{display:flex;align-items:center;gap:7px;min-height:36px;cursor:pointer}#vehicleChoice small{color:var(--dim);margin-left:auto}#vehicleChoice input{accent-color:var(--amber)}
 #roverSettings{display:grid;gap:8px}#roverSettings[hidden]{display:none}#roverDestination{font:inherit;max-width:100%}
 #hud dt{color:var(--dim)}
 #hud dd{margin:0;color:var(--amber);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -125,6 +126,11 @@ input[type=range]:disabled{opacity:.4}
     <p>Glisser : se déplacer, à altitude constante. Molette ou pincement : avancer vers le point visé. Clic droit ou deux doigts : tourner autour. Maj + glisser, ou « Regarder » : tourner la caméra sur place. Clavier : ZQSD ou WASD pour voler, R et F pour monter et descendre, flèches pour regarder, Maj pour accélérer. Double-clic : y aller. « Se poser » : touchez le sol pour y descendre à hauteur d’homme, puis regardez en glissant ; touchez le sol pour y aller, ou marchez au clavier ou au joystick.</p>
   </div>
   <div id="tools" hidden>
+    <fieldset id="vehicleChoice" hidden>
+      <legend>Véhicule</legend>
+      <label><input type="radio" name="vehicle" value="light" checked> Rover léger <small>6 roues · 144 km/h</small></label>
+      <label><input type="radio" name="vehicle" value="heavy"> Transporteur <small>8 roues · 250 km/h</small></label>
+    </fieldset>
     <p id="tHint"></p>
     <div id="meas" hidden>
       <dl>
@@ -151,7 +157,7 @@ input[type=range]:disabled{opacity:.4}
     <button class="b" id="bPin" aria-pressed="false" aria-controls="tools">Repères</button>
     <button class="b" id="bRuler" aria-pressed="false" aria-controls="tools">Mesurer</button>
     <button class="b" id="bLand" aria-pressed="false" aria-controls="tools">Se poser</button>
-    <button class="b" id="bRover" aria-pressed="false" aria-controls="tools">Rover</button>
+    <button class="b" id="bRover" aria-pressed="false" aria-controls="tools">Rouler</button>
     <button class="b" id="bPanel" aria-expanded="true" aria-controls="panel">Réglages</button>
   </div>
 </div>

@@ -1218,6 +1218,15 @@ const walk = {
 };
 const wP = new THREE.Vector3(), wL = new THREE.Vector3(), wR = new THREE.Vector3(), wU = new THREE.Vector3(), wQ = new THREE.Quaternion();
 let rover, driving = false;
+const vehicles = new Map();
+const vehicleChoice = $('vehicleChoice');
+const vehiclePref = 'satsky.mars.vehicle';
+try {
+  if (localStorage.getItem(vehiclePref) === 'heavy') vehicleChoice.querySelector('[value="heavy"]').checked = true;
+} catch { /* La conduite reste disponible sans stockage. */ }
+vehicleChoice.onchange = e => {
+  try { localStorage.setItem(vehiclePref,e.target.value); } catch { /* Choix gardé pour la visite. */ }
+};
 const groundId = v => (shownNode(latOf(v), lonOf(v))?.mesh?.id ?? -1) + shared.uSea.value / 100;
 const groundUnder = (v, ex) => groundR(latOf(v), lonOf(v), ex);
 /** Pose au sol (position et orientation) au rayon r, d'après walk.up, walk.fwd, walk.pitch. */
@@ -1236,9 +1245,14 @@ function remaining(e, d0) {
 function setEx(v) { shared.uEx.value = v; sEx.value = v; syncPanel(); }
 /** Se poser au point (lat, lon). */
 function land(lat, lon, vehicle = false) {
-  driving = vehicle;
-  if (driving) { rover ??= createRover(scene); rover.start(); rover.stableHorizon = $('stableHorizon').checked; }
-  else rover?.stop();
+  rover?.stop();
+  driving = !!vehicle;
+  if (driving) {
+    const type = vehicle === 'heavy' ? 'heavy' : 'light';
+    if (!vehicles.has(type)) vehicles.set(type,createRover(scene,type));
+    rover = vehicles.get(type);
+    rover.start(); rover.stableHorizon = $('stableHorizon').checked;
+  }
   if (!walk.on) walk.prevEx = shared.uEx.value;
   const up = dirOf(lat, lon);
   camera.getWorldDirection(wL).addScaledVector(up, -up.dot(wL));
@@ -1776,7 +1790,7 @@ const measure = [];                 // points de la mesure en cours : { lat, lon
 let tool = null;                    // null, 'pin', 'ruler' ou 'land'
 const tools = $('tools'), bPin = $('bPin'), bRuler = $('bRuler'), bLand = $('bLand'), pinList = $('pins');
 const HINTS = {
-  rover: 'Touchez le sol pour y déposer le rover. Flèches ou joystick pour conduire. Maj accélère, V garde la vitesse, Espace freine. Choisissez un repère dans Réglages pour vous guider. Vue extérieure : molette ou pincement pour zoomer.',
+  rover: 'Choisissez un véhicule, puis touchez son point de départ sur Mars. Flèches ou joystick pour conduire. Maj accélère, V garde la vitesse, Espace freine. Choisissez un repère dans Réglages pour vous guider. Vue extérieure : molette ou pincement pour zoomer.',
   pin: 'Touchez le sol pour poser un repère. Touchez un repère pour le renommer.',
   ruler: 'Touchez des points sur le sol, ou des repères : la distance s’additionne de point en point, par le plus court chemin à la surface.',
 };
@@ -1785,6 +1799,7 @@ function setTool(t) {
   tool = t;
   bPin.setAttribute('aria-pressed', t === 'pin'); bRuler.setAttribute('aria-pressed', t === 'ruler'); bLand.setAttribute('aria-pressed', t === 'land');
   $('bRover').setAttribute('aria-pressed', t === 'rover');
+  vehicleChoice.hidden = t !== 'rover';
   tools.hidden = !t;
   if (t) { setPanel(false); $('tHint').textContent = HINTS[t]; }
   $('meas').hidden = t !== 'ruler'; $('pinBox').hidden = t !== 'pin';
@@ -1910,7 +1925,7 @@ function toolTap(x, y, cx, cy) {
     if (g) addPin(g.lat, g.lon);
   } else if (tool === 'land' || tool === 'rover') {
     const g = groundAt(cx, cy);
-    if (g) { const vehicle = tool === 'rover'; setTool(null); land(g.lat, g.lon, vehicle); }
+    if (g) { const vehicle = tool === 'rover' && vehicleChoice.querySelector(':checked').value; setTool(null); land(g.lat, g.lon, vehicle); }
   } else {
     const g = pin ? { lat: pin.lat, lon: pin.lon } : groundAt(cx, cy);
     if (g) { measure.push(g); syncMeasure(); }

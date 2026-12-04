@@ -3,21 +3,22 @@ import * as THREE from './three.module.min.js';
 
 import { createTracks } from './rover-tracks.js';
 
-export function createRover(scene) {
-  const tracks = createTracks(scene);
-  const root = new THREE.Group();
-  scene.add(root);
-  root.visible = false;
-  root.scale.setScalar(0.001);
-  const paint = color => new THREE.MeshLambertMaterial({ color: new THREE.Color(color).convertLinearToSRGB() });
-  const ivory = paint(0xe4ddca), orange = paint(0xe17a34), frame = paint(0x38414a);
-  const rubber = paint(0x242931), rim = paint(0xbab9ad), glass = paint(0x446578);
-  function part(geometry, material, x, y, z, parent = root) {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    parent.add(mesh);
-    return mesh;
-  }
+import { buildTransportBody } from './transporteur.js';
+
+const LIGHT = {
+  axles: [-2.25, 0, 2.25], halfWidth: 1.81, tireScale: 1, cruiseSpeed: 18, topSpeed: 40,
+  accel: 7, boostAccel: 13, brake: 16, reverse: 8, steer: .55, steerRate: 3.1,
+  chase: .014, zoomMin: .0065, zoomMax: .080, eyeHeight: 3.38, eyeForward: -.42,
+  lookHeight: 2.2, lookAhead: 1, dial: [.55,2.98,-1.30], dialScale: 1
+};
+const HEAVY = {
+  axles: [-10.5, -3.5, 3.5, 10.5], halfWidth: 4.65, tireScale: 3.75, cruiseSpeed: 26, topSpeed: 250/3.6,
+  accel: 2.8, boostAccel: 4.5, brake: 6, reverse: 5, steer: .46, steerRate: 1.6,
+  chase: .120, zoomMin: .026, zoomMax: .260, eyeHeight: 8.6, eyeForward: 10.9,
+  lookHeight: 5.2, lookAhead: 2.5, dial: [-.64,8.12,-13.50], dialScale: 1.5
+};
+
+function buildLightBody({root,part,paint,ivory,orange,frame,rubber,rim,glass}) {
   function box(w, h, d, material, x, y, z) {
     return part(new THREE.BoxGeometry(w, h, d), material, x, y, z);
   }
@@ -161,12 +162,36 @@ export function createRover(scene) {
     box(0.24, 0.12, 0.11, orange, x, 2.12, 2.86);
     strut([x, 2.24, 1.28], [x, 2.85, 1.66], 0.045, rim);
   }
+  return {hubs,suspension,handwheel};
+}
+
+export function createRover(scene, type = 'light') {
+  const heavy = type === 'heavy', spec = heavy ? HEAVY : LIGHT;
+  const {axles, halfWidth, tireScale} = spec;
+  const wheelCount = axles.length*2, extent = axles[axles.length-1];
+  const pitchDenom = 2*axles.reduce((sum,z)=>sum+z*z,0);
+  const tracks = createTracks(scene,halfWidth,.29*tireScale,extent);
+  const root = new THREE.Group();
+  scene.add(root);
+  root.visible = false;
+  root.scale.setScalar(0.001);
+  const paint = color => new THREE.MeshLambertMaterial({ color: new THREE.Color(color).convertLinearToSRGB() });
+  const ivory = paint(0xe4ddca), orange = paint(0xe17a34), frame = paint(0x38414a);
+  const rubber = paint(0x242931), rim = paint(0xbab9ad), glass = paint(0x446578);
+  function part(geometry, material, x, y, z, parent = root) {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
+    return mesh;
+  }
+  const bodyParts = {root,part,paint,ivory,orange,frame,rubber,rim,glass};
+  const {hubs,suspension,handwheel} = heavy ? buildTransportBody(bodyParts) : buildLightBody(bodyParts);
   const dial = document.createElement('canvas');
   dial.width=384; dial.height=160;
   const ctx=dial.getContext('2d'), texture=new THREE.CanvasTexture(dial);
-  part(new THREE.PlaneGeometry(.76,.32),
-    new THREE.MeshBasicMaterial({map:texture}), .55,2.98,-1.30);
-  box(.81,.37,.10,frame,.55,2.98,-1.37);
+  part(new THREE.PlaneGeometry(.76*spec.dialScale,.32*spec.dialScale),
+    new THREE.MeshBasicMaterial({map:texture}), ...spec.dial);
+  part(new THREE.BoxGeometry(.81*spec.dialScale,.37*spec.dialScale,.10),frame,spec.dial[0],spec.dial[1],spec.dial[2]-.07);
   let reading;
   function showSpeed(speed) {
     const kmh=Math.round(Math.abs(speed)*3.6), value=(speed < -0.14 ? 'R ' : '') + kmh;
@@ -175,35 +200,42 @@ export function createRover(scene) {
     ctx.fillStyle='#102225'; ctx.fillRect(0,0,384,160);
     ctx.textAlign='right'; ctx.fillStyle='#effbd5'; ctx.font='bold 98px monospace'; ctx.fillText(value,266,126);
     ctx.fillStyle='#9fb5a4'; ctx.font='24px sans-serif'; ctx.fillText('km/h',358,123);
-    ctx.fillStyle='#ffae57'; ctx.fillRect(16,144,352*Math.min(kmh/144,1),5);
+    ctx.fillStyle='#ffae57'; ctx.fillRect(16,144,352*Math.min(kmh/(spec.topSpeed*3.6),1),5);
     texture.needsUpdate=true;
   }
   const wheels = [];
   const tire = new THREE.LatheGeometry([[.001,-.285],[.49,-.285],[.65,-.26],[.715,-.19],[.73,-.12],[.73,.12],[.715,.19],[.65,.26],[.49,.285],[.001,.285]].map(([r,y])=>new THREE.Vector2(r,y)),40);
-  const lug = new THREE.BoxGeometry(0.31, 0.065, 0.065);
+  const treadPairs = heavy ? 23 : 12;
+  const lug = new THREE.BoxGeometry(.31, .065, heavy ? .12 : .065);
   const hub = new THREE.CylinderGeometry(0.37, 0.37, 0.605, 24);
   const spoke = new THREE.BoxGeometry(.045,.97,.055);
+  const sideRing = new THREE.TorusGeometry(.44,.033,6,36);
+  const wheelMat = heavy ? paint(0x48413b) : rubber;
   for (const side of [-1, 1]) {
 
-    for (const z of [-2.25, 0, 2.25]) {
+    for (const z of axles) {
       const axle = new THREE.Group();
       const knuckle = new THREE.Group();
-      knuckle.position.set(side * 1.81, 0.73, z);
+      knuckle.position.set(side * halfWidth, 0.73*tireScale, z);
+      axle.scale.setScalar(tireScale);
       root.add(knuckle); knuckle.add(axle);
-      for (const [shape, mat] of [[tire, rubber], [hub, rim]]) {
+      for (const [shape, mat] of [[tire, wheelMat], [hub, heavy ? frame : rim]]) {
         part(shape, mat, 0, 0, 0, axle).rotation.z = Math.PI / 2;
       }
-      for(let i=0;i<5;i++)
-        part(spoke,rim,side*.292,0,0,axle).rotation.x=i*Math.PI/5;
+      if (heavy) {
+        part(sideRing,rim,side*.285,0,0,axle).rotation.y=Math.PI/2;
+      } else {
+        for(let i=0;i<5;i++) part(spoke,rim,side*.292,0,0,axle).rotation.x=i*Math.PI/5;
+      }
       part(new THREE.CylinderGeometry(.17,.17,.08,16),orange,side*.31,0,0,axle).rotation.z=Math.PI/2;
       for(let i=0;i<8;i++){
         const a=i*Math.PI/4;
-        part(new THREE.CylinderGeometry(.032,.032,.025,6),frame,side*.311,.265*Math.cos(a),.265*Math.sin(a),axle).rotation.z=Math.PI/2;
+        part(new THREE.CylinderGeometry(.032,.032,.025,6),heavy ? rim : frame,side*.311,.265*Math.cos(a),.265*Math.sin(a),axle).rotation.z=Math.PI/2;
       }
-      const treads = new THREE.InstancedMesh(lug, rubber, 24);
+      const treads = new THREE.InstancedMesh(lug, wheelMat, 2*treadPairs);
       const tread = new THREE.Object3D();
-      for (let i = 0; i < 12; i++) for (const half of [-1, 1]) {
-        const angle = i * Math.PI / 6;
+      for (let i = 0; i < treadPairs; i++) for (const half of [-1, 1]) {
+        const angle = i * 2 * Math.PI / treadPairs;
         tread.position.set(half * 0.138, 0.727 * Math.cos(angle), 0.727 * Math.sin(angle));
         tread.rotation.set(angle, half * 0.32, 0);
         tread.updateMatrix();
@@ -231,25 +263,27 @@ export function createRover(scene) {
     brush.fillStyle=gradient; brush.fillRect(-1,-1,2,2); brush.restore();
   }
   blot(64,64,61,62,.49);
-  for (const x of [25,103]) for (const y of [28,64,100]) blot(x,y,10,9,.63);
-  const shadowGeom=new THREE.PlaneGeometry(.006,.008,4,4);
+  const shadowWidth=2*(halfWidth+1.19*tireScale), shadowLength=2*(extent+1.75*tireScale);
+  for (const side of [-1,1]) for (const z of axles)
+    blot(64+side*halfWidth/shadowWidth*128,64+z/shadowLength*128,10,9,.63);
+  const shadowGeom=new THREE.PlaneGeometry(shadowWidth*.001,shadowLength*.001,4,2*(axles.length-1));
   const shadow=new THREE.Mesh(shadowGeom,new THREE.MeshBasicMaterial({
     map:new THREE.CanvasTexture(shade),transparent:true,depthWrite:false,side:THREE.DoubleSide,
     polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1
   }));
   scene.add(shadow); shadow.visible=false; shadow.frustumCulled=false;
   const shadowPos=shadowGeom.getAttribute('position'), shadowUV=shadowGeom.getAttribute('uv');
-  const heights = new Float64Array(6), travel = new Float64Array(6);
+  const heights = new Float64Array(wheelCount), travel = new Float64Array(wheelCount);
   const localUp = new THREE.Vector3(0,1,0), filteredUp = v();
   function placeShadow() {
     shadow.position.copy(base); shadow.visible=true;
     // Interpolation des six contacts déjà mesurés : aucune lecture du relief pour l'ombre.
     for(let i=0;i<shadowPos.count;i++){
-      const x=(shadowUV.getX(i)-.5)*6, z=(.5-shadowUV.getY(i))*8;
-      const t=THREE.MathUtils.clamp((x+1.81)/3.62,0,1);
-      const row=THREE.MathUtils.clamp(z/2.25+1,0,2), j=Math.min(1,Math.floor(row));
+      const x=(shadowUV.getX(i)-.5)*shadowWidth, z=(.5-shadowUV.getY(i))*shadowLength;
+      const t=THREE.MathUtils.clamp((x+halfWidth)/(2*halfWidth),0,1);
+      const row=THREE.MathUtils.clamp((z+extent)/(axles[1]-axles[0]),0,axles.length-1), j=Math.min(axles.length-2,Math.floor(row));
       const mix=THREE.MathUtils.lerp;
-      const y=mix(mix(travel[j],travel[j+1],row-j),mix(travel[j+3],travel[j+4],row-j),t);
+      const y=mix(mix(travel[j],travel[j+1],row-j),mix(travel[j+axles.length],travel[j+axles.length+1],row-j),t);
       sample.set(x*.001,(y+.016)*.001,z*.001).applyQuaternion(root.quaternion);
       shadowPos.setXYZ(i,sample.x,sample.y,sample.z);
     }
@@ -258,27 +292,27 @@ export function createRover(scene) {
   const matrix = new THREE.Matrix4();
   const rover = {
     cruise: 0, odometer: 0, stableHorizon: false, cockpit: false, speed: 0, steering: 0, distance: 0.014, yaw: 0, pitch: 0,
-    start() { this.odometer=0; this.cruise=0; filteredUp.set(0,0,0); tracks.reset(); showSpeed(0); this.steering=0; this.distance=0.014; root.visible = true; this.cockpit = false; this.speed = this.pitch = 0; this.yaw = -0.55; },
+    start() { this.odometer=0; this.cruise=0; filteredUp.set(0,0,0); tracks.reset(); showSpeed(0); this.steering=0; this.distance=spec.chase; root.visible = true; this.cockpit = false; this.speed = this.pitch = 0; this.yaw = -0.55; },
     stop() { this.cruise=0; tracks.reset(); shadow.visible=false; root.visible = false; this.speed = 0; },
     toggle() { this.cockpit = !this.cockpit; this.pitch = 0; this.yaw = this.cockpit ? 0 : -0.55; },
     zoom(factor) {
-      this.distance=THREE.MathUtils.clamp(this.distance*factor,0.0065,0.080);
+      this.distance=THREE.MathUtils.clamp(this.distance*factor,spec.zoomMin,spec.zoomMax);
     },
     toggleCruise() {
       this.cruise = this.cruise || this.speed < 0.3 ? 0 : this.speed;
     },
     drive(dt, up, heading, radius, throttle, steer, boost, brake) {
       if (brake || throttle < 0) this.cruise=0;
-      const manual = throttle >= 0 ? Math.min(throttle,1)*(boost ? 40 : 18) : Math.max(throttle,-1)*8;
+      const manual = throttle >= 0 ? Math.min(throttle,1)*(boost ? spec.topSpeed : spec.cruiseSpeed) : Math.max(throttle,-1)*spec.reverse;
       const target = brake ? 0 : this.cruise || manual;
       const braking = !target || target*this.speed < 0 || Math.abs(target)<Math.abs(this.speed);
-      const change = (braking ? 16 : boost ? 13 : 7)*dt;
+      const change = (braking ? spec.brake : boost ? spec.boostAccel : spec.accel)*dt;
       this.speed += THREE.MathUtils.clamp(target-this.speed,-change,change);
       showSpeed(this.speed);
-      const limit = 0.55 / (1 + (Math.abs(this.speed)/3.5)**1.2);
-      this.steering += (steer*limit-this.steering)*(1-Math.exp(-dt*3.1));
+      const limit = spec.steer / (1 + (Math.abs(this.speed)/(heavy ? 12 : 3.5))**1.2);
+      this.steering += (steer*limit-this.steering)*(1-Math.exp(-dt*spec.steerRate));
       handwheel.rotation.z = -this.steering*2.7;
-      const distance = this.speed * dt, curvature=Math.tan(this.steering)/2.25;
+      const distance = this.speed * dt, curvature=Math.tan(this.steering)/extent;
       this.odometer += Math.abs(distance);
       heading.applyAxisAngle(up,-distance*curvature);
       const axis = right.crossVectors(up, heading).normalize();
@@ -289,7 +323,7 @@ export function createRover(scene) {
         const {x,z}=knuckle.position;
         // La roue intérieure décrit un cercle plus court. L'essieu arrière braque à l'opposé.
         knuckle.rotation.y=Math.atan2(z*curvature,1-x*curvature);
-        axle.rotation.x-=distance*Math.hypot(1-x*curvature,z*curvature)/.73;
+        axle.rotation.x-=distance*Math.hypot(1-x*curvature,z*curvature)/(.73*tireScale);
       }
     },
     pose(up, heading, ground, pos, quat, rolling=false, dt=0, terrainRevision=0, gridAt=null) {
@@ -297,12 +331,12 @@ export function createRover(scene) {
       right.crossVectors(heading, up).normalize();
       const radius = base.length();
       let mean=0, pitch=0, roll=0;
-      for(let i=0;i<6;i++) {
+      for(let i=0;i<wheelCount;i++) {
         const {x,z}=wheels[i].knuckle.position;
         sample.copy(base).addScaledVector(right,x*.001).addScaledVector(heading,-z*.001);
         const h=(ground(sample)-radius)*1000;
-        heights[i]=h; mean+=h/6;
-        pitch-=h*z/(4*2.25**2); roll+=h*x/(6*1.81**2);
+        heights[i]=h; mean+=h/wheelCount;
+        pitch-=h*z/pitchDenom; roll+=h*x/(wheelCount*halfWidth**2);
       }
       base.addScaledVector(up,mean*.001);
       normal.copy(up).addScaledVector(heading, -pitch).addScaledVector(right, -roll).normalize();
@@ -310,10 +344,10 @@ export function createRover(scene) {
       right.crossVectors(forward, normal).normalize();
       root.position.copy(base);
       root.quaternion.setFromRotationMatrix(matrix.makeBasis(right, normal, sample.copy(forward).negate()));
-      for(let i=0;i<6;i++) {
+      for(let i=0;i<wheelCount;i++) {
         const {x,z}=wheels[i].knuckle.position;
-        travel[i]=THREE.MathUtils.clamp((heights[i]-mean+z*pitch-x*roll)*normal.dot(up),-.55,.55);
-        wheels[i].knuckle.position.y=.73+travel[i]; hubs[i].position.y=.8+travel[i];
+        travel[i]=THREE.MathUtils.clamp((heights[i]-mean+z*pitch-x*roll)*normal.dot(up),-.55*tireScale,.55*tireScale);
+        wheels[i].knuckle.position.y=.73*tireScale+travel[i]; hubs[i].position.y=.8*tireScale+travel[i];
       }
       for(const {a,b,side,mesh,length} of suspension) {
         for(const m of [a,b]) m.point.y=m.rest+(m.wheel>=0 ? travel[m.wheel] :
@@ -334,15 +368,15 @@ export function createRover(scene) {
         filteredUp.lerp(this.stableHorizon ? up : normal,1-Math.exp(-dt*5)).normalize();
         camUp.copy(this.stableHorizon ? up : filteredUp);
         aim.copy(heading).addScaledVector(camUp,-heading.dot(camUp)).normalize().applyAxisAngle(camUp,this.yaw);
-        pos.copy(base).addScaledVector(normal, 0.00338).addScaledVector(forward, -0.00042);
+        pos.copy(base).addScaledVector(normal, spec.eyeHeight*.001).addScaledVector(forward, spec.eyeForward*.001);
         right.crossVectors(aim, camUp).normalize();
         aim.applyAxisAngle(right, this.pitch - 0.065).add(pos);
       } else {
         const elevation = 0.32 + this.pitch;
-        pos.copy(base).addScaledVector(normal, 0.002 + this.distance * Math.sin(elevation))
+        pos.copy(base).addScaledVector(normal, spec.lookHeight*.001 + this.distance * Math.sin(elevation))
           .addScaledVector(aim, -this.distance * Math.cos(elevation));
         pos.setLength(Math.max(pos.length(), ground(pos) + 0.001));
-        aim.copy(base).addScaledVector(normal, 0.0022).addScaledVector(forward, 0.001);
+        aim.copy(base).addScaledVector(normal, spec.lookHeight*.001).addScaledVector(forward, spec.lookAhead*.001);
       }
       quat.setFromRotationMatrix(matrix.lookAt(pos, aim, camUp));
     }
