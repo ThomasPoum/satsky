@@ -34,7 +34,8 @@ test('Mars : globe affiché, altitudes MOLA exactes, descente au zoom', async ({
   // La molette rapproche du sol, et des tuiles plus fines arrivent.
   const before = await page.evaluate(() => window.mars.view.distGoal);
   await page.mouse.move(200, 400);
-  for (let i = 0; i < 12; i++) await page.mouse.wheel(0, -300);
+  // Chrome divise le pas par la densité de l'écran (2,625 sur ce téléphone) : -800 arrive vers -300, le plafond de la page.
+  for (let i = 0; i < 12; i++) await page.mouse.wheel(0, -800);
   await expect.poll(() => page.evaluate(() => window.mars.view.distGoal), { timeout: 30_000 }).toBeLessThan(before / 5);
   await page.waitForFunction(() => Object.keys(window.mars.levels()).some(l => +l >= 3), null, { timeout: 60_000 });
   await expect(page.locator('#hAlt')).toContainText('km');
