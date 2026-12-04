@@ -3,6 +3,7 @@
 import * as THREE from './three.module.min.js';
 
 import { createRover } from './rover.js';
+import { RoverTiles, WHEELS, SCENERY } from './rover-tiles.js';
 
 const R = 3389.5, DEG = Math.PI / 180;
 const SEG = 48;            // segments par côté de tuile
@@ -39,8 +40,7 @@ const lonOf = v => Math.atan2(-v.z, v.x) / DEG;
 // (ERR_INSUFFICIENT_RESOURCES), et une image refusée reste absente. Chaque serveur a donc sa file, avec au plus
 // NET_MAX téléchargements à la fois ; une place reste prise jusqu'à la fin du téléchargement, et l'échéance court
 // à partir du vrai départ. Une requête dont plus personne ne veut (tuile quittée entre-temps) est abandonnée sans partir.
-// La file sert d'abord la tuile la plus proche de la caméra (à distance égale, la plus grossière) : posé au sol,
-// le terrain sous les pieds passe avant les milliers de tuiles de l'horizon.
+// Les demandes d'une même sélection entrent en file avant le départ des téléchargements.
 const NET_TIMEOUT = 15000, NET_MAX = 24;
 const netPools = new Map();          // hôte -> { busy, queue }
 function netFetch(url, opts = {}, wanted = null, at = null) {
@@ -50,15 +50,20 @@ function netFetch(url, opts = {}, wanted = null, at = null) {
   return new Promise((resolve, reject) => {
     pool.queue.push({ url, opts, wanted, at, resolve, reject, order: pool.sequence++ });
     pool.dirty = true;
-    netPump(pool);
+    scheduleNet(pool);
   });
+}
+function scheduleNet(pool) {
+  if (pool.scheduled || pool.busy >= NET_MAX || !pool.queue.length) return;
+  pool.scheduled = true;
+  queueMicrotask(() => { pool.scheduled = false; netPump(pool); });
 }
 function netNext(pool) {
   const q = pool.queue;
-  if (q.length > 1 && (pool.dirty || pool.lat !== camLat || pool.lon !== camLon)) {
-    for (const job of q) job.rank = job.at ? netNear(job.at) : -1;
+  if (q.length > 1 && (pool.dirty || pool.lat !== camLat || pool.lon !== camLon || pool.frame !== frame && onRover)) {
+    for (const job of q) job.rank = job.at ? requestRank(job.at) : -1;
     q.sort((a, b) => b.rank - a.rank || b.order - a.order);
-    pool.lat = camLat; pool.lon = camLon; pool.dirty = false;
+    pool.lat = camLat; pool.lon = camLon; pool.frame = frame; pool.dirty = false;
   }
   return q.pop();
 }
@@ -78,9 +83,16 @@ function netPump(pool) {
     if (!pool.timer) pool.timer = setTimeout(() => { pool.timer = 0; netPump(pool); }, pool.until - now);
     return;
   }
-  while (pool.busy < NET_MAX && pool.queue.length) {
+  // À l’arrêt, la vue a la priorité. Étaler les arrivées évite de décoder tout le paysage dans la même image.
+  const capacity = !onRover ? NET_MAX : looking ? 4 : 10;
+  while (pool.busy < capacity && pool.queue.length) {
     const job = netNext(pool);
     if ((job.wanted && !job.wanted()) || job.opts.signal?.aborted) { job.reject(Object.assign(new Error('abandonnée'), { dropped: true })); continue; }
+    // Garder des places pour les roues et le trajet si la vue change pendant un téléchargement.
+    if (onRover && !looking && pool.busy >= 3 && job.at && roverTiles.rank(job.at[0], job.at[1], job.at[2]) === SCENERY) {
+      pool.queue.push(job);
+      break;
+    }
     pool.busy++;
     (async () => {
       const t = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(NET_TIMEOUT) : null;
@@ -172,7 +184,7 @@ function packHead(rx, ry) {
   const k = rx + '_' + ry;
   let p = packs.get(k);
   if (!p) {
-    p = netFetch(`${FINE_URL}r${k}.bin`, { headers: { Range: `bytes=0-${8 + 12 * FCOUNT - 1}` } })
+    p = netFetch(`${FINE_URL}r${k}.bin`, { headers: { Range: `bytes=0-${8 + 12 * FCOUNT - 1}` } }, null, [FL0, rx, ry])
       .then(r => { if (!r.ok) throw httpError(r); return r.arrayBuffer(); })
       .then(b => { const v = new DataView(b); if (v.getUint32(0, true) !== 0x3145524d) throw new Error('relief : en-tête'); return v; });
     // Un paquet absent (404) le reste : on ne le redemande pas. Les autres échecs seront retentés.
@@ -626,7 +638,7 @@ function acquire(kind, l, x, y) {
     const ext = kind === 'k' || kind === 'i';
     e = { key, l, refs: 0, tex: null, dead: false, ctrl: ext ? new AbortController() : null };
     const url = kind === 'k' ? CTX_URL(l, x, y) : kind === 'i' ? HIRISE_URL(l, x, y) : `${DATA}${key}.webp`;
-    e.promise = loadBitmap(url, ext, () => !e.dead, [l, x, y], e.ctrl && e.ctrl.signal).then(bmp => {
+    e.promise = loadBitmap(url, ext, () => !e.dead, [l, x, y, e], e.ctrl && e.ctrl.signal).then(bmp => {
       if (e.dead) { bmp.close(); return e; }
       if (ext) { e.tex = maskedTexture(bmp); texGen++; return e; }
       const t = new THREE.Texture(bmp);
@@ -790,18 +802,19 @@ class Node {
     if (!this.mesh) this.createMesh();
     const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL);
     const hh = this.grid;
-    let sum = 0, amp = 0, k = 0;
+    let sum = 0, lowest = Infinity, highest = -Infinity, k = 0;
     for (let j = 0; j < tileSide; j++) {
       const lat = this.latN - this.size * j / SEG;
       for (let i = 0; i < tileSide; i++, k++) {
         const lon = this.lonW + this.size * i / SEG;
         const h = fn ? sampleFine(fn, lat, lon) / 1000 : hi ? sampleHi(hi, tx, ty, lat, lon) : sampleLow(lat, lon);
-        hh[k] = h; sum += h; amp = Math.max(amp, Math.abs(h));
+        hh[k] = h; sum += h; lowest = Math.min(lowest, h); highest = Math.max(highest, h);
       }
     }
     for (const e of edges) for (const s of e) hh[k++] = hh[s];
     this.hAvg = sum / (tileSide * tileSide);
-    this.heightBound = amp + this.skirtLen;
+    this.lowest = lowest; this.highest = highest;
+    this.boundsEx = null;
     this.mesh.geometry.attributes.aH.needsUpdate = true;
     this.updateBounds();
     // Les traces du rover suivent le nouveau sol même quand la tuile garde son maillage.
@@ -818,8 +831,33 @@ class Node {
     this.state = READY;
   }
   updateBounds() {
-    // Les coins bornent la grille sphérique. Un mètre couvre l'arrondi des positions en Float32.
-    this.mesh.geometry.boundingSphere.radius = this.flatR + 0.001 + this.heightBound * shared.uEx.value;
+    const ex = shared.uEx.value, sea = shared.uSea.value;
+    if (this.boundsEx === ex && this.boundsSea === sea) return;
+    this.boundsEx = ex; this.boundsSea = sea;
+    const lo = Math.max(this.lowest, sea) * ex - this.skirtLen * Math.max(ex, 1);
+    const hi = Math.max(this.highest, sea) * ex;
+    // Dans le plan tangent, le bord descend de r(1-cos θ) sous le centre.
+    // flatR est la corde jusqu'au coin le plus éloigné. Un mètre couvre les arrondis du GPU.
+    const bottom = lo - (R + lo) * .5 * (this.flatR / R) ** 2;
+    const mid = (bottom + hi) / 2;
+    this.halfHeight = (hi - bottom) / 2 + .001;
+    this.halfWidth = this.flatR * (1 + hi / R) + .001;
+    this.boundCenter ??= new THREE.Vector3();
+    this.boundCenter.copy(this.dir).multiplyScalar(R + mid);
+    const sphere = this.mesh.geometry.boundingSphere;
+    sphere.center.copy(this.dir).multiplyScalar(mid);
+    sphere.radius = Math.hypot(this.halfHeight, this.halfWidth);
+  }
+  extentAlong(normal) {
+    const c = this.dir.dot(normal);
+    return this.halfHeight * Math.abs(c) + this.halfWidth * Math.sqrt(Math.max(0, 1 - c * c));
+  }
+  inDrawFrustum() {
+    for (const plane of frustum.planes) {
+      const d = plane.distanceToPoint(this.boundCenter);
+      if (d < 0 && -d > this.extentAlong(plane.normal)) return false;
+    }
+    return true;
   }
   dispose() {
     this.gen = (this.gen || 0) + 1;
@@ -915,13 +953,22 @@ function wantNet(n) {
       // D'abord la référence à 5 m : sans elle (site non photographié), on ne demande pas l'image fine.
       net.i0 = acquire('i', IREF, n.x >> (n.l - IREF), n.y >> (n.l - IREF));
       const il = Math.min(n.l, IMAX);
-      net.i0.promise.then(r => { if (n.net === net && r.tex) net.i = acquire('i', il, n.x >> (n.l - il), n.y >> (n.l - il)); });
+      net.i0.promise.then(r => {
+        if (n.net === net && r.tex) {
+          net.i = acquire('i', il, n.x >> (n.l - il), n.y >> (n.l - il));
+          if (n.lookFrame === frame) net.i.lookFrame = frame;
+        }
+      });
     }
     if (n.l >= FL0) {
       net.fineKeys = [];
       for (let L = fineTop(n.l, n.lonW, n.latN, n.size); L >= FL0; L--) net.fineKeys.push(`${L}/${n.x >> (n.l - L)}/${n.y >> (n.l - L)}`);
       wantFine(net.fineKeys, 1);
     }
+  }
+  if (looking && net.k && inLandscape(n)) {
+    n.lookFrame = frame;
+    for (const image of [net.k0, net.kc, net.k, net.i0, net.i]) if (image) image.lookFrame = frame;
   }
   // Relief fin : une demande à la fois, quatre échecs au plus (de plus en plus espacés), tant que la tuile est affichée.
   if (!net.fineKeys || net.fineDone || net.fineBusy || net.fineTries >= 4 || performance.now() < net.fineNext || fineOff()) return;
@@ -948,11 +995,65 @@ const roots = [new Node(0, 0, 0), new Node(0, 1, 0)];
 const frustum = new THREE.Frustum(), projScreen = new THREE.Matrix4();
 let terrainRevision = 0;
 let shown = [], camLat = 0, camLon = 0, camDist = 1e4, camAgl = 1e4, focalPx = 1000, horizon = Math.PI;
+const roverTiles = new RoverTiles(MAXL, R);
+let onRover = false, looking = false, lastMotion = 0;
+const landscapePos = new THREE.Vector3();
+function updateRoverTiles() {
+  const active = driving && walk.on && walk.trans?.kind !== 'up', wasLooking = looking, plan = roverTiles.version;
+  if (active) {
+    if (!onRover || walk.trans || Math.abs(rover.speed) > .3) lastMotion = simT;
+    roverTiles.update(walk.up, walk.fwd, rover.speed);
+  }
+  const changedVehicle = onRover !== active;
+  onRover = active;
+  looking = active && simT - lastMotion >= .45;
+  if (changedVehicle || wasLooking !== looking || plan !== roverTiles.version) {
+    for (const pool of netPools.values()) {
+      pool.dirty = true;
+      scheduleNet(pool);
+    }
+  }
+}
+function roverRank(n) {
+  if (!onRover) return SCENERY;
+  if (n.planVersion !== roverTiles.version) {
+    n.planVersion = roverTiles.version;
+    n.planRank = roverTiles.rank(n.l, n.x, n.y);
+  }
+  return n.planRank;
+}
+// Le paysage qui se projette devant le joueur, y compris les crêtes au-dessus du centre de l'image.
+function inLandscape(n) {
+  if (roverRank(n) === WHEELS) return false;
+  const h = n.state === READY ? n.hAvg : sampleLow(n.latC, n.lonC);
+  const p = landscapePos.copy(n.dir).multiplyScalar(R + h * shared.uEx.value).applyMatrix4(camera.matrixWorldInverse);
+  const depth = -p.z, radius = n.flatR;
+  if (depth < .4 || depth <= radius) return false;
+  const halfHeight = depth / camera.projectionMatrix.elements[5];
+  return Math.abs(p.x) < halfHeight * camera.aspect * .8 + radius && Math.abs(p.y) < halfHeight + radius;
+}
 function netNear([L, x, y]) {        // écart caméra–case, compté en tailles de case ; à égalité, la plus grossière
   const s = 180 / 2 ** L, latN = 90 - y * s, lonW = -180 + x * s;
   const dLat = Math.max(0, latN - s - camLat, camLat - latN), dl = wrap180(camLon - lonW - s / 2);
   const dLon = Math.max(0, Math.abs(dl) - s / 2) * Math.cos(camLat * DEG);
   return Math.hypot(dLat, dLon) / s + L * 1e-6;
+}
+function requestRank(at) {
+  const near = netNear(at);
+  if (!onRover) return near;
+  const [l, x, y, image] = at;
+  const zone = roverTiles.rank(l, x, y);
+  const priority = looking && image ? (image.lookFrame === frame ? 0 : zone + 1) : zone;
+  return priority + near / (1 + near);
+}
+function buildRank(n) {
+  const near = netNear([n.l, n.x, n.y]);
+  if (!onRover) return near;
+  // Une première couverture du paysage reste visible pendant l'arrivée du détail.
+  if (n.l <= 5) return -1 + n.l / 8;
+  // Les quatre enfants doivent être prêts ensemble, même si une seule roue est dans le parent.
+  const zone = roverTiles.rank(n.l - 1, n.x >> 1, n.y >> 1);
+  return zone + near / (1 + near);
 }
 
 const dV = new THREE.Vector3();
@@ -973,11 +1074,31 @@ function kids(n) {
   if (!n.children) n.children = [0, 1, 2, 3].map(i => new Node(n.l + 1, n.x * 2 + (i & 1), n.y * 2 + (i >> 1)));
   return n.children;
 }
+function queueBuild(n) {
+  if ((n.state === LOADED || n.rebuild) && n.queuedAt !== frame) {
+    n.queuedAt = frame;
+    buildQueue.push(n);
+  }
+}
+// Préparer ces cases en mémoire. La sélection visible garde son détail habituel, même
+// quand la caméra regarde à l'opposé du trajet ou se trouve loin derrière le transporteur.
+function warmRoverTiles(n) {
+  if (roverRank(n) === SCENERY) return;
+  n.last = frame;
+  if (n.state === NONE && !(n.retry > performance.now())) n.request();
+  if (n.l === MAXL) {
+    refreshFine(n);
+    if (n.wantedAt !== frame) { n.wantedAt = frame; wantNet(n); }
+  } else {
+    for (const c of kids(n)) warmRoverTiles(c);
+  }
+  queueBuild(n);
+}
 // Une tuile pas encore affichable : on lance tout de suite le chargement de toute la chaîne jusqu'au niveau voulu.
 function preload(n) {
   n.last = frame;
   if (n.state === NONE && !(n.retry > performance.now())) n.request();
-  if (n.state === LOADED || n.rebuild) buildQueue.push(n);
+  queueBuild(n);
   if (culled(n)) return;
   if (wantsSplit(n)) for (const c of kids(n)) preload(c);
   else { n.wantedAt = frame; wantNet(n); }      // la tuile qui sera affichée : ses images partent dès maintenant
@@ -991,15 +1112,15 @@ function visit(n) {
   n.kidsShown = 0;                   // posé à frame seulement si cette sélection descend dans les enfants
   if (culled(n)) return;
   n.used = true;
-  refreshImages(n); refreshFine(n);
-  if (n.rebuild) buildQueue.push(n);
   const split = wantsSplit(n);
   if (split) {
     const ch = kids(n);
     if (ch.every(caughtUp)) { n.kidsShown = frame; for (const c of ch) visit(c); return; }
     for (const c of ch) preload(c);
   }
-  n.updateBounds();
+  refreshFine(n);
+  queueBuild(n);
+  refreshImages(n); n.updateBounds();
   n.mesh.visible = true; shown.push(n);
   if (n.lastShown !== frame - 1) { n.shownSince = frame; terrainRevision++; }
   n.lastShown = frame;
@@ -1052,7 +1173,8 @@ function groundR(lat, lon, ex = shared.uEx.value) {
   return r ?? R + ex * surfaceAt(lat, lon);
 }
 function selectTiles() {
-  // Les données déjà chargées restent disponibles. Seule la vue courante décide quoi construire.
+  updateRoverTiles();
+  // La vue et le trajet prévu décident quoi construire cette image.
   buildQueue.length = 0;
   const previousCount = shown.length;
   for (const n of shown) n.mesh.visible = false;
@@ -1063,13 +1185,15 @@ function selectTiles() {
   horizon = Math.acos(Math.min(1, rMin / camDist)) + Math.acos(rMin / (R + 22 * ex));
   tmpV2.copy(camera.position).normalize();
   for (const r of roots) visit(r);
+  if (onRover) for (const r of roots) warmRoverTiles(r);
   if (previousCount !== shown.length) terrainRevision++;
   if (buildQueue.length > 1) {        // le plus proche d'abord, comme la file réseau
-    for (const n of buildQueue) n.bk = netNear([n.l, n.x, n.y]);
+    for (const n of buildQueue) n.bk = buildRank(n);
     buildQueue.sort((a, b) => a.bk - b.bk);
   }
   let bi = 0;
-  for (const t0 = performance.now(); bi < buildQueue.length && performance.now() - t0 < 7;) buildQueue[bi++].build();
+  const budgetMs = onRover ? 3 : 7;
+  for (const t0 = performance.now(); bi < buildQueue.length && performance.now() - t0 < budgetMs;) buildQueue[bi++].build();
   if (frame % 30 === 0) for (const r of roots) dropIdle(r);
   if (frame % 120 === 0) {
     for (const r of roots) prune(r);
@@ -2337,6 +2461,7 @@ function resize() {
   stars.material.uniforms.uDpr.value = dpr;
 }
 const setClip = (n, f) => { camera.near = n; camera.far = f; camera.updateProjectionMatrix(); };
+const clipDirection = new THREE.Vector3();
 /** Ciel, puis terrain. Au sol, le terrain est dessiné en deux tranches de profondeur, le lointain d'abord :
     chacune a sa propre précision (0,16 m au bout de la tranche proche, une trentaine de mètres à 700 km). */
 function renderFrame() {
@@ -2345,8 +2470,19 @@ function renderFrame() {
   setClip(near, skyFar); renderer.render(sky, camera);
   renderer.clearDepth();
   if (walk.on && far > S * 1.5) {
+    // Une jupe profonde rend la sphère d'une petite tuile très large. Tester le volume
+    // du terrain dessiné évite de soumettre les mêmes triangles aux deux passes au sol.
+    camera.getWorldDirection(clipDirection);
+    const eyeDepth = camera.position.dot(clipDirection);
+    for (const n of shown) {
+      const depth = n.boundCenter.dot(clipDirection) - eyeDepth, extent = n.extentAlong(clipDirection);
+      const visible = n.inDrawFrustum();
+      n.mesh.visible = visible && depth + extent >= S;
+      n.nearPass = visible && depth - extent <= S * 1.01;
+    }
     setClip(S, far); renderer.render(scene, camera);
     renderer.clearDepth();
+    for (const n of shown) n.mesh.visible = n.nearPass;
     setClip(near, S * 1.01); renderer.render(scene, camera);
   } else { setClip(near, far); renderer.render(scene, camera); }
   setClip(near, far);
