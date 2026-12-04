@@ -18,7 +18,6 @@ const HIRISE_URL = (l, x, y) => `https://astro.arcgis.com/arcgis/rest/services/O
 const CMAX = 3, NMAX = 4;  // niveaux les plus fins des tuiles de couleur et de pentes
 const HL = 3;              // niveau des cases d'altitude détaillée
 const CPX = 512, NPX = 360, GUT = 4;
-const EXMAX = 10;
 const TILT = 25.19 * DEG, SOL = 88775.244;
 const DATA = 'data/';
 
@@ -44,21 +43,24 @@ const lonOf = v => Math.atan2(-v.z, v.x) / DEG;
 // le terrain sous les pieds passe avant les milliers de tuiles de l'horizon.
 const NET_TIMEOUT = 15000, NET_MAX = 24;
 const netPools = new Map();          // hôte -> { busy, queue }
-let netNear = null;                  // (L, x, y) -> rang dans la file, plus petit = plus tôt ; posé une fois la caméra connue
 function netFetch(url, opts = {}, wanted = null, at = null) {
   const host = url.split('/')[2];
   let pool = netPools.get(host);
-  if (!pool) netPools.set(host, pool = { busy: 0, queue: [] });
-  return new Promise((resolve, reject) => { pool.queue.push({ url, opts, wanted, at, resolve, reject }); netPump(pool); });
+  if (!pool) netPools.set(host, pool = { busy: 0, queue: [], sequence: 0 });
+  return new Promise((resolve, reject) => {
+    pool.queue.push({ url, opts, wanted, at, resolve, reject, order: pool.sequence++ });
+    pool.dirty = true;
+    netPump(pool);
+  });
 }
-function netNext(q) {
-  if (!netNear || q.length < 2) return q.shift();
-  let best = 0, bk = Infinity;
-  for (let i = 0; i < q.length; i++) {
-    const k = q[i].at ? netNear(q[i].at) : -1;
-    if (k < bk) { bk = k; best = i; }
+function netNext(pool) {
+  const q = pool.queue;
+  if (q.length > 1 && (pool.dirty || pool.lat !== camLat || pool.lon !== camLon)) {
+    for (const job of q) job.rank = job.at ? netNear(job.at) : -1;
+    q.sort((a, b) => b.rank - a.rank || b.order - a.order);
+    pool.lat = camLat; pool.lon = camLon; pool.dirty = false;
   }
-  return q.splice(best, 1)[0];
+  return q.pop();
 }
 /** Un signal qui s'arrête dès que l'un des deux s'arrête : l'échéance, ou l'abandon par la tuile. */
 function eitherSignal(a, b) {
@@ -77,7 +79,7 @@ function netPump(pool) {
     return;
   }
   while (pool.busy < NET_MAX && pool.queue.length) {
-    const job = netNext(pool.queue);
+    const job = netNext(pool);
     if ((job.wanted && !job.wanted()) || job.opts.signal?.aborted) { job.reject(Object.assign(new Error('abandonnée'), { dropped: true })); continue; }
     pool.busy++;
     (async () => {
@@ -100,7 +102,8 @@ async function loadBitmap(url, external = false, wanted = null, at = null, signa
 const scratch = document.createElement('canvas');
 const sctx = scratch.getContext('2d', { willReadFrequently: true });
 function pixelsOf(bmp) {
-  scratch.width = bmp.width; scratch.height = bmp.height;
+  if (scratch.width !== bmp.width) scratch.width = bmp.width;
+  if (scratch.height !== bmp.height) scratch.height = bmp.height;
   sctx.globalCompositeOperation = 'copy';
   sctx.drawImage(bmp, 0, 0);
   const d = sctx.getImageData(0, 0, bmp.width, bmp.height).data;
@@ -211,13 +214,12 @@ function fineTop(l, lonW, latN, size) {
   return Math.min(l, isle ? isle.L1 : FL1);
 }
 // Cases de relief voulues par les tuiles affichées (et toute leur chaîne de parents) : une requête en file pour une case
-// que plus personne ne veut part à la corbeille. Une case jamais inscrite ici n'est jamais abandonnée.
+// que plus personne ne veut est abandonnée avant le téléchargement.
 const fineWant = new Map();
-const fineDroppable = new Set();
 function wantFine(keys, d) {
-  for (const k of keys) { const v = (fineWant.get(k) || 0) + d; if (v > 0) fineWant.set(k, v); else fineWant.delete(k); fineDroppable.add(k); }
+  for (const k of keys) { const v = (fineWant.get(k) || 0) + d; if (v > 0) fineWant.set(k, v); else fineWant.delete(k); }
 }
-const fineWanted = key => !fineDroppable.has(key) || fineWant.has(key);
+const fineWanted = key => fineWant.has(key);
 let fineGen = 0;                     // compte les arrivées de relief fin : les tuiles affichées revoient alors le leur
 async function loadFineFor(l, x, y, lonW, latN, size) {
   const isle = l > FL1 ? isleOf(lonW, latN, size) : null;
@@ -268,7 +270,8 @@ function loadFine(L, x, y, idx) {
         }
       }
     }
-    const t = { h, L, x, y, tex: null, refs: 0, last: frame };
+    const size = 180 / 2 ** L;
+    const t = { h, L, x, y, lonW: -180 + x * size, latN: 90 - y * size, pitch: size / FT, tex: null, refs: 0, last: frame };
     fine.set(key, t);
     fineStat.ok++; fineGen++;
     return t;
@@ -282,23 +285,30 @@ function loadFine(L, x, y, idx) {
 }
 /** Altitude (m) dans une tuile de relief fin, interpolée. */
 function sampleFine(t, lat, lon) {
-  const s = 180 / 2 ** t.L, p = s / FT;
-  const fx = clamp((lon - (-180 + t.x * s)) / p + 0.5, 0, FN - 1.001), fy = clamp((90 - t.y * s - lat) / p + 0.5, 0, FN - 1.001);
+  const fx = clamp((lon - t.lonW) / t.pitch + 0.5, 0, FN - 1.001), fy = clamp((t.latN - lat) / t.pitch + 0.5, 0, FN - 1.001);
   const x = fx | 0, y = fy | 0, u = fx - x, v = fy - y, i = y * FN + x, h = t.h;
   return (h[i] * (1 - u) + h[i + 1] * u) * (1 - v) + (h[i + FN] * (1 - u) + h[i + FN + 1] * u) * v;
+}
+// Le code croît avec la pente. Entre deux bornes de même code, on peut éviter la puissance.
+const slopeCode = v => Math.round(127.5 + 127 * Math.sign(v) * Math.min(Math.abs(v), 1) ** 0.7);
+const slopeCodes = Uint8Array.from({ length: 4097 }, (_, i) => slopeCode(i / 2048 - 1));
+function encodeSlope(v) {
+  if (v <= -1) return slopeCodes[0];
+  if (v >= 1) return slopeCodes[4096];
+  const i = Math.floor(v * 2048) + 2048;
+  return slopeCodes[i] === slopeCodes[i + 1] ? slopeCodes[i] : slopeCode(v);
 }
 /** Pentes est et nord de la tuile, codées comme les tuiles de pentes embarquées (puissance 0,7). */
 function fineTexture(t) {
   if (t.tex) return t.tex;
-  const s = 180 / 2 ** t.L, p = s / FT, dy = 2 * p * DEG * R * 1000, h = t.h, d = new Uint8Array(FN * FN * 2);
-  const enc = v => { const e = Math.sign(v) * Math.min(Math.abs(v), 1) ** 0.7; return Math.round(127.5 + 127 * e); };
+  const p = t.pitch, dy = 2 * p * DEG * R * 1000, h = t.h, d = new Uint8Array(FN * FN * 2);
   for (let j = 0, k = 0; j < FN; j++) {
-    const lat = 90 - t.y * s - (j - 0.5) * p, dx = dy * Math.max(Math.cos(lat * DEG), 0.02);
+    const lat = t.latN - (j - 0.5) * p, dx = dy * Math.max(Math.cos(lat * DEG), 0.02);
     const jn = Math.max(j - 1, 0) * FN, js = Math.min(j + 1, FN - 1) * FN, row = j * FN;
     for (let i = 0; i < FN; i++, k++) {
       const ie = Math.min(i + 1, FN - 1), iw = Math.max(i - 1, 0);
-      d[k * 2] = enc((h[row + ie] - h[row + iw]) / (dx * (ie - iw) / 2));
-      d[k * 2 + 1] = enc((h[jn + i] - h[js + i]) / (dy * ((js - jn) / FN) / 2));
+      d[k * 2] = encodeSlope((h[row + ie] - h[row + iw]) / (dx * (ie - iw) / 2));
+      d[k * 2 + 1] = encodeSlope((h[jn + i] - h[js + i]) / (dy * ((js - jn) / FN) / 2));
     }
   }
   const tex = new THREE.DataTexture(d, FN, FN, THREE.RGFormat, THREE.UnsignedByteType);
@@ -583,6 +593,17 @@ const quadIndex = (() => {
   return new THREE.BufferAttribute(new Uint16Array(idx), 1);
 })();
 
+const tileSide = SEG + 1, vertexCount = tileSide * tileSide + 4 * tileSide;
+const tileUV = new THREE.BufferAttribute(new Float32Array(vertexCount * 2), 2);
+const tileSkirt = new THREE.BufferAttribute(new Uint8Array(vertexCount), 1);
+{
+  let k = 0;
+  for (let j = 0; j < tileSide; j++) for (let i = 0; i < tileSide; i++, k++) tileUV.setXY(k, i / SEG, j / SEG);
+  for (const e of edges) for (const s of e) {
+    tileUV.setXY(k, tileUV.getX(s), tileUV.getY(s)); tileSkirt.setX(k++, 1);
+  }
+}
+
 /* ───────────── Textures, avec compte de références ───────────── */
 
 const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
@@ -604,7 +625,7 @@ function acquire(kind, l, x, y) {
       t.anisotropy = maxAniso;
       if (kind === 'c') t.colorSpace = THREE.SRGBColorSpace;
       else { t.format = THREE.RedFormat; t.colorSpace = THREE.NoColorSpace; }
-      t.onUpdate = () => { bmp.close(); };
+      t.onUpdate = () => { bmp.close(); t.onUpdate = null; };
       t.needsUpdate = true;
       e.tex = t;
       return e;
@@ -633,7 +654,10 @@ function release(e) {
   e.dead = true;
   if (!e.tex && e.ctrl) e.ctrl.abort();          // plus personne n'en veut : coupée, en file comme en vol
   if (texCache.get(e.key) === e) texCache.delete(e.key);
-  if (e.tex) e.tex.dispose();
+  if (e.tex) {
+    e.tex.image.close?.(); // La tuile a pu quitter la vue avant le premier envoi de l'ImageBitmap à la carte graphique.
+    e.tex.dispose();
+  }
 }
 
 /* ───────────── Fleuves et lacs : deux cartes par hémisphère, chargées au premier usage ───────────── */
@@ -660,7 +684,7 @@ function loadWater() {
 
 /* ───────────── Arbre de tuiles ───────────── */
 
-const NONE = 0, LOADING = 1, READY = 2;
+const NONE = 0, LOADING = 1, LOADED = 2, READY = 3;
 const buildQueue = [];
 const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3();
 
@@ -676,8 +700,9 @@ class Node {
     for (const [la, lo] of [[this.latN, this.lonW], [this.latN, this.lonW + this.size], [this.latN - this.size, this.lonW], [this.latN - this.size, this.lonW + this.size]])
       r = Math.max(r, dirOf(la, lo, tmpV).multiplyScalar(R).distanceTo(this.center));
     this.flatR = r;
+    this.skirtLen = this.size * DEG * R * 0.03 + 1.5;
     this.ang = Math.asin(Math.min(1, r / (2 * R))) * 2;         // rayon angulaire vu du centre de Mars
-    this.sphere = new THREE.Sphere(this.center, r + 22 * EXMAX);
+    this.sphere = new THREE.Sphere(this.center);
     this.texel = this.size * DEG * R / (l >= KMIN ? 512 : NPX);
     this.hAvg = 0;
     this.state = NONE; this.children = null; this.mesh = null; this.last = 0; this.res = null;
@@ -693,51 +718,41 @@ class Node {
     // ses ancêtres (refreshImages, bestFine) : jamais moins nette que son parent.
     const jobs = this.res.map(e => e.promise);
     if (this.l > HL) jobs.push(loadHi(this.x >> (this.l - HL), this.y >> (this.l - HL)));
-    Promise.all(jobs).then(r => {
+    return Promise.all(jobs).then(r => {
       if (this.gen !== gen || this.state !== LOADING) return;
       this.hi = this.l > HL ? r[2] : null;
-      buildQueue.push(this);
+      this.state = LOADED;
     })
       .catch(() => { if (this.gen !== gen || this.state !== LOADING) return; this.dispose(); this.retry = performance.now() + 4000; });
   }
-  build() {
-    if (this.state !== LOADING && !(this.state === READY && this.rebuild)) return;
-    const n = SEG + 1, count = n * n + 4 * n;
-    const pos = new Float32Array(count * 3), up = new Float32Array(count * 3), uv = new Float32Array(count * 2);
-    const hh = new Float32Array(count), skirt = new Float32Array(count);
-    const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL), hi = this.hi;
-    const fn = bestFine(this);
-    if (fn) fn.last = frame;
-    let sum = 0, amp = 0, rad = 0, k = 0;
-    for (let j = 0; j < n; j++) {
-      const lat = this.latN - this.size * j / SEG;
-      for (let i = 0; i < n; i++, k++) {
-        const lon = this.lonW + this.size * i / SEG;
-        const h = fn ? sampleFine(fn, lat, lon) / 1000 : hi ? sampleHi(hi, tx, ty, lat, lon) : sampleLow(lat, lon);
-        dirOf(lat, lon, tmpV);
-        up[k * 3] = tmpV.x; up[k * 3 + 1] = tmpV.y; up[k * 3 + 2] = tmpV.z;
-        pos[k * 3] = tmpV.x * R - this.center.x; pos[k * 3 + 1] = tmpV.y * R - this.center.y; pos[k * 3 + 2] = tmpV.z * R - this.center.z;
-        uv[k * 2] = i / SEG; uv[k * 2 + 1] = j / SEG;
-        hh[k] = h; sum += h; amp = Math.max(amp, Math.abs(h));
-        rad = Math.max(rad, Math.hypot(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]));
+  createMesh() {
+    const pos = new Float32Array(vertexCount * 3), up = new Float32Array(vertexCount * 3);
+    const sinLon = new Float64Array(tileSide), cosLon = new Float64Array(tileSide);
+    for (let i = 0; i < tileSide; i++) {
+      const lon = (this.lonW + this.size * i / SEG) * DEG;
+      sinLon[i] = Math.sin(lon); cosLon[i] = Math.cos(lon);
+    }
+    let k = 0;
+    for (let j = 0; j < tileSide; j++) {
+      const lat = (this.latN - this.size * j / SEG) * DEG, sinLat = Math.sin(lat), cosLat = Math.cos(lat);
+      for (let i = 0; i < tileSide; i++, k++) {
+        const x = cosLat * cosLon[i], z = -cosLat * sinLon[i];
+        up[k * 3] = x; up[k * 3 + 1] = sinLat; up[k * 3 + 2] = z;
+        pos[k * 3] = x * R - this.center.x; pos[k * 3 + 1] = sinLat * R - this.center.y; pos[k * 3 + 2] = z * R - this.center.z;
       }
     }
     for (const e of edges) for (const s of e) {
-      pos.copyWithin(k * 3, s * 3, s * 3 + 3); up.copyWithin(k * 3, s * 3, s * 3 + 3); uv.copyWithin(k * 2, s * 2, s * 2 + 2);
-      hh[k] = hh[s]; skirt[k] = 1; k++;
+      pos.copyWithin(k * 3, s * 3, s * 3 + 3); up.copyWithin(k * 3, s * 3, s * 3 + 3); k++;
     }
-    this.hAvg = sum / (n * n);
-    terrainRevision++;
-    this.grid = hh;                    // altitudes des sommets, pour suivre au sol le relief tel qu'il est dessiné
-    const skirtLen = this.size * DEG * R * 0.03 + 1.5;
     const g = new THREE.BufferGeometry();
     g.setIndex(quadIndex);
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('aUp', new THREE.BufferAttribute(up, 3));
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.setAttribute('aH', new THREE.BufferAttribute(hh, 1));
-    g.setAttribute('aSkirt', new THREE.BufferAttribute(skirt, 1));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), rad + (amp + skirtLen) * EXMAX);
+    g.setAttribute('uv', tileUV);
+    g.setAttribute('aSkirt', tileSkirt);
+    this.grid = new Float32Array(vertexCount);
+    g.setAttribute('aH', new THREE.BufferAttribute(this.grid, 1));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3());
     const xf = max => xfAt(this, Math.min(this.l, max));
     const m = new THREE.ShaderMaterial({
       vertexShader: terrainVert, fragmentShader: terrainFrag,
@@ -747,29 +762,64 @@ class Node {
         tK: { value: blank }, tK0: { value: blank }, tI: { value: blank }, tI0: { value: blank },
         uIx: { value: xf(IMAX) }, uI0x: { value: xf(IREF) }, uI: { value: 0 },
         uKx: { value: xf(KMAX) }, uK0x: { value: xf(KREF) }, uK: { value: 0 },
-        tFine: { value: fn ? fineTexture(fn) : blank }, uFx: { value: xf(fn ? fn.L : FL1) }, uFine: { value: fn ? 1 : 0 },
-        uCx: { value: xf(CMAX) }, uNx: { value: xf(NMAX) }, uSmooth: { value: this.l > NMAX ? 1 : 0 }, uSkirt: { value: skirtLen },
+        tFine: { value: blank }, uFx: { value: xf(FL1) }, uFine: { value: 0 },
+        uCx: { value: xf(CMAX) }, uNx: { value: xf(NMAX) }, uSmooth: { value: this.l > NMAX ? 1 : 0 }, uSkirt: { value: this.skirtLen },
       },
     });
-    const old = this.mesh;
     this.mesh = new THREE.Mesh(g, m);
     this.mesh.position.copy(this.center);
-    this.mesh.visible = old ? old.visible : false;
+    this.mesh.visible = false;
     this.mesh.matrixAutoUpdate = false; this.mesh.updateMatrix();
     scene.add(this.mesh);
-    if (old) { scene.remove(old); old.geometry.dispose(); old.material.dispose(); }
-    if (fn) fn.refs++;
-    if (this.fineRef) { this.fineRef.refs--; this.fineRef.last = frame; }
-    this.fineRef = fn;
+  }
+  build() {
+    if (this.state !== LOADED && !this.rebuild) return;
+    const fn = bestFine(this), hi = this.hi;
+    // Hors champ, le relief attendu a pu quitter le cache. Garder la grille affichée dans ce cas.
+    if (this.rebuild && (!fn || fn === this.fineRef)) { this.rebuild = false; return; }
+    if (!this.mesh) this.createMesh();
+    const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL);
+    const hh = this.grid;
+    let sum = 0, amp = 0, k = 0;
+    for (let j = 0; j < tileSide; j++) {
+      const lat = this.latN - this.size * j / SEG;
+      for (let i = 0; i < tileSide; i++, k++) {
+        const lon = this.lonW + this.size * i / SEG;
+        const h = fn ? sampleFine(fn, lat, lon) / 1000 : hi ? sampleHi(hi, tx, ty, lat, lon) : sampleLow(lat, lon);
+        hh[k] = h; sum += h; amp = Math.max(amp, Math.abs(h));
+      }
+    }
+    for (const e of edges) for (const s of e) hh[k++] = hh[s];
+    this.hAvg = sum / (tileSide * tileSide);
+    this.heightBound = amp + this.skirtLen;
+    this.mesh.geometry.attributes.aH.needsUpdate = true;
+    this.updateBounds();
+    // Les traces du rover suivent le nouveau sol même quand la tuile garde son maillage.
+    this.gridRevision = ++terrainRevision;
+    if (fn && fn !== this.fineRef) {
+      const u = this.mesh.material.uniforms;
+      u.tFine.value = fineTexture(fn); u.uFx.value = xfAt(this, fn.L); u.uFine.value = 1;
+      fn.refs++; fn.last = frame;
+      if (this.fineRef) { this.fineRef.refs--; this.fineRef.last = frame; }
+      this.fineRef = fn;
+    }
     this.hi = null;
     this.rebuild = false;
     this.state = READY;
-    applyImages(this);
+  }
+  updateBounds() {
+    // Les coins bornent la grille sphérique. Un mètre couvre l'arrondi des positions en Float32.
+    this.mesh.geometry.boundingSphere.radius = this.flatR + 0.001 + this.heightBound * shared.uEx.value;
   }
   dispose() {
     this.gen = (this.gen || 0) + 1;
     if (this.children) { for (const c of this.children) c.dispose(); this.children = null; }
-    if (this.mesh) { scene.remove(this.mesh); this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.mesh = null; }
+    if (this.mesh) {
+      const g = this.mesh.geometry;
+      // Three libère tous les attributs de la géométrie. Ces trois tampons servent encore aux autres tuiles.
+      g.setIndex(null); g.deleteAttribute('uv'); g.deleteAttribute('aSkirt');
+      scene.remove(this.mesh); g.dispose(); this.mesh.material.dispose(); this.mesh = null;
+    }
     if (this.res) { this.res.forEach(e => e && release(e)); this.res = null; }
     dropNet(this);
     if (this.img) { for (const k in this.img) if (this.img[k]) release(this.img[k]); this.img = null; }
@@ -838,7 +888,7 @@ function refreshFine(n) {
   if (n.fineGen === fineGen || n.state !== READY) return;
   n.fineGen = fineGen;
   const f = bestFine(n);
-  if (f && (!n.fineRef || f.L > n.fineRef.L) && !n.rebuild) { n.rebuild = true; buildQueue.push(n); }
+  if (f && (!n.fineRef || f.L > n.fineRef.L)) n.rebuild = true;
 }
 /** Tuile voulue à cette distance (affichée, ou prévue par preload) : elle demande ses propres images et son relief fin. */
 function wantNet(n) {
@@ -888,12 +938,12 @@ const roots = [new Node(0, 0, 0), new Node(0, 1, 0)];
 const frustum = new THREE.Frustum(), projScreen = new THREE.Matrix4();
 let terrainRevision = 0;
 let shown = [], camLat = 0, camLon = 0, camDist = 1e4, camAgl = 1e4, focalPx = 1000, horizon = Math.PI;
-netNear = ([L, x, y]) => {           // écart caméra–case, compté en tailles de case (une case et ses sœurs passent tôt), et à égalité la plus grossière
+function netNear([L, x, y]) {        // écart caméra–case, compté en tailles de case ; à égalité, la plus grossière
   const s = 180 / 2 ** L, latN = 90 - y * s, lonW = -180 + x * s;
   const dLat = Math.max(0, latN - s - camLat, camLat - latN), dl = wrap180(camLon - lonW - s / 2);
   const dLon = Math.max(0, Math.abs(dl) - s / 2) * Math.cos(camLat * DEG);
   return Math.hypot(dLat, dLon) / s + L * 1e-6;
-};
+}
 
 const dV = new THREE.Vector3();
 function distanceTo(n) {
@@ -902,7 +952,12 @@ function distanceTo(n) {
   dirOf(clamp(camLat, n.latN - n.size, n.latN), n.lonC + clamp(dl, -half, half), dV).multiplyScalar(R + shared.uEx.value * n.hAvg);
   return Math.max(dV.distanceTo(camera.position), camAgl);
 }
-const culled = n => n.l > 0 && (Math.acos(clamp(n.dir.dot(tmpV2), -1, 1)) - n.ang > horizon || !frustum.intersectsSphere(n.sphere));
+function culled(n) {
+  if (n.l === 0) return false;
+  // La sphère couvre aussi les descendants encore inconnus, du fond des jupes au sommet d'Olympus.
+  n.sphere.radius = n.flatR + Math.max(22, 9 + n.skirtLen) * shared.uEx.value;
+  return Math.acos(clamp(n.dir.dot(tmpV2), -1, 1)) - n.ang > horizon || !frustum.intersectsSphere(n.sphere);
+}
 const wantsSplit = n => n.l < MAXL && n.texel / distanceTo(n) * focalPx > DETAIL;
 function kids(n) {
   if (!n.children) n.children = [0, 1, 2, 3].map(i => new Node(n.l + 1, n.x * 2 + (i & 1), n.y * 2 + (i >> 1)));
@@ -912,6 +967,7 @@ function kids(n) {
 function preload(n) {
   n.last = frame;
   if (n.state === NONE && !(n.retry > performance.now())) n.request();
+  if (n.state === LOADED || n.rebuild) buildQueue.push(n);
   if (culled(n)) return;
   if (wantsSplit(n)) for (const c of kids(n)) preload(c);
   else { n.wantedAt = frame; wantNet(n); }      // la tuile qui sera affichée : ses images partent dès maintenant
@@ -926,12 +982,14 @@ function visit(n) {
   if (culled(n)) return;
   n.used = true;
   refreshImages(n); refreshFine(n);
+  if (n.rebuild) buildQueue.push(n);
   const split = wantsSplit(n);
   if (split) {
     const ch = kids(n);
     if (ch.every(caughtUp)) { n.kidsShown = frame; for (const c of ch) visit(c); return; }
     for (const c of ch) preload(c);
   }
+  n.updateBounds();
   n.mesh.visible = true; shown.push(n);
   if (n.lastShown !== frame - 1) { n.shownSince = frame; terrainRevision++; }
   n.lastShown = frame;
@@ -984,6 +1042,8 @@ function groundR(lat, lon, ex = shared.uEx.value) {
   return r ?? R + ex * surfaceAt(lat, lon);
 }
 function selectTiles() {
+  // Les données déjà chargées restent disponibles. Seule la vue courante décide quoi construire.
+  buildQueue.length = 0;
   const previousCount = shown.length;
   for (const n of shown) n.mesh.visible = false;
   shown = [];
@@ -1000,7 +1060,6 @@ function selectTiles() {
   }
   let bi = 0;
   for (const t0 = performance.now(); bi < buildQueue.length && performance.now() - t0 < 7;) buildQueue[bi++].build();
-  if (bi) buildQueue.splice(0, bi);
   if (frame % 30 === 0) for (const r of roots) dropIdle(r);
   if (frame % 120 === 0) {
     for (const r of roots) prune(r);
@@ -1227,7 +1286,7 @@ try {
 vehicleChoice.onchange = e => {
   try { localStorage.setItem(vehiclePref,e.target.value); } catch { /* Choix gardé pour la visite. */ }
 };
-const groundId = v => (shownNode(latOf(v), lonOf(v))?.mesh?.id ?? -1) + shared.uSea.value / 100;
+const groundId = v => (shownNode(latOf(v), lonOf(v))?.gridRevision ?? -1) + shared.uSea.value / 100;
 const groundUnder = (v, ex) => groundR(latOf(v), lonOf(v), ex);
 /** Pose au sol (position et orientation) au rayon r, d'après walk.up, walk.fwd, walk.pitch. */
 function walkPose(r, outP, outQ) {
@@ -2096,16 +2155,14 @@ function tick(now) {
 async function start() {
   const bar = document.querySelector('#bar i');
   let done = 0; const step = () => { bar.style.width = (++done / 4 * 100) + '%'; };
-  const lowP = loadBitmap(DATA + 'h/low.png').then(bmp => {
+  const lowP = loadBitmap(DATA + 'h/low.webp').then(bmp => {
     const px = pixelsOf(bmp); low = new Float32Array(1441 * 721);
     for (let i = 0; i < low.length; i++) low[i] = (px[i * 4] * 256 + px[i * 4 + 1] - 10000) / 1000;
     step();
   });
   const idxP = fetch(DATA + 'h/index.json').then(r => r.json()).then(j => { hiRanges = j; step(); });
-  await Promise.all([lowP, idxP]);
-  for (const r of roots) r.request();
-  await Promise.all(roots.map(r => Promise.all(r.res.map(e => e.promise)).then(step)));
-  while (buildQueue.length) buildQueue.shift().build();
+  await Promise.all([lowP, idxP, ...roots.map(r => r.request().then(step))]);
+  for (const r of roots) r.build();
   if (roots.some(r => r.state !== READY)) throw new Error('tuiles de base manquantes');
   syncPanel(); renderPins();
   running = true; lastT = performance.now();
