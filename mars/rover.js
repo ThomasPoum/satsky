@@ -7,13 +7,13 @@ import { buildTransportBody } from './transporteur.js';
 
 const LIGHT = {
   axles: [-2.25, 0, 2.25], halfWidth: 1.81, tireScale: 1, cruiseSpeed: 18, topSpeed: 40,
-  accel: 7, boostAccel: 13, brake: 16, reverse: 8, steer: .55, steerRate: 3.1,
+  accel: 11, boostAccel: 19, brake: 26, reverse: 8, steer: .55, steerRate: 3.1,
   chase: .017, zoomMin: .0065, zoomMax: .080, eyeHeight: 3.38, eyeForward: -.42,
   lookHeight: 2.2, lookAhead: 1, dial: [.55,2.98,-1.30], dialScale: 1
 };
 const HEAVY = {
   axles: [-10.5, -3.5, 3.5, 10.5], halfWidth: 4.65, tireScale: 3.75, cruiseSpeed: 26, topSpeed: 250/3.6,
-  accel: 2.8, boostAccel: 4.5, brake: 6, reverse: 5, steer: .46, steerRate: 1.6,
+  accel: 8, boostAccel: 14, brake: 20, reverse: 5, steer: .46, steerRate: 1.6,
   chase: .120, zoomMin: .026, zoomMax: .260, eyeHeight: 8.6, eyeForward: 10.9,
   lookHeight: 5.2, lookAhead: 2.5, dial: [-.64,8.12,-13.50], dialScale: 1.5
 };
