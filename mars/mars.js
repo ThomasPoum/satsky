@@ -361,6 +361,7 @@ const DETAIL = coarse ? 2.2 : 1.5;                        // taille visée d'un 
 const scene = new THREE.Scene(), sky = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(45, 1, 1, 1e5);
 const GROUND_CELLS_PER_KM = 500; // cellules de deux mètres, numérotées sur toute la planète
+const GROUND_REACH = 2.4;        // km depuis la caméra, borne du calcul pour les grandes formes
 
 const shared = {
   uSun: { value: new THREE.Vector3(1, 0, 0) },
@@ -369,7 +370,9 @@ const shared = {
   uHs: { value: 11 },
   uPix: { value: 0.001 },      // angle d'un pixel, en radians
   tGround: { value: null }, uGroundUp: { value: new THREE.Vector3() }, uGroundMix: { value: 0 },
-  uGroundAxes: { value: new THREE.Vector3() },
+  uGroundAxes: { value: new THREE.Vector3() }, tFields: { value: null }, tGroundNoise: { value: null },
+  uGrainReady: { value: 0 }, uFieldsReady: { value: 0 },
+  tInertia: { value: null }, uInertiaReady: { value: 0 },
   uTerra: { value: 0 },        // avancement de la terraformation, de 0 à 1
   uSea: { value: -20 },        // niveau de la mer, en km par rapport au niveau zéro
   uWet: { value: 0 },          // humidité : lacs, fleuves, végétation
@@ -441,11 +444,17 @@ varying vec3 vPos;
 varying float vH;
 #ifdef GROUND_DETAIL
 uniform vec3 uGroundPhase;
-uniform vec3 uGroundUp;
+uniform sampler2D tInertia, tK;
+uniform vec4 uWx, uKx;
+uniform float uK;
+uniform vec2 uPhotoMeters;
+uniform float uEastHalf, uInertiaReady;
+uniform vec3 uCam;
 uniform float uGroundMix;
-uniform bool uGroundFallback;
 varying vec4 vGround;
 varying float vDust;
+varying vec2 vInertia;
+varying vec3 vDeposit;
 ${TERRAIN_NOISE}
 #endif
 void main() {
@@ -457,12 +466,29 @@ void main() {
 #ifdef GROUND_DETAIL
   // La partie entière du centre reste dans uGroundCell pour garder la précision sous les roues.
   vGround = vec4(position * ${GROUND_CELLS_PER_KM}.0 + uGroundPhase, 0.0);
-  vDust = 0.0;
-  vec3 delta = aUp - uGroundUp;
-  if (uGroundFallback && uGroundMix > 0.0 && dot(delta, delta) < ${(0.35 / R) ** 2}) {
-    // Ce bruit varie sur 45 m ; les sommets du terrain proche suffisent pour l'interpoler.
-    vGround.w = noised(aUp * ${R / 0.045}).x;
-    vDust = noised(aUp * ${R / 0.011} + 31.7).x;
+  vDust = 0.0; vInertia = vec2(0.0); vDeposit = vec3(0.0);
+  vec3 delta = vPos - uCam;
+  // Inclure les sommets de toute maille L12 traversée par la limite du rendu.
+  if (uGroundMix > 0.0 && dot(delta, delta) < ${(GROUND_REACH + .10) ** 2}) {
+    // Des dépôts qui se prolongent sur le trajet et des transitions plus courtes à leurs bords.
+    vGround.w = noised(aUp * ${R / .42}).x;
+    vDust = noised(aUp * ${R / .055} + 31.7).x;
+    if (uInertiaReady > 0.0) {
+      vec2 ll = uWx.zw + uv * uWx.xy;
+      vInertia = uInertiaReady * textureLod(tInertia, vec2((uEastHalf + ll.x) * .5, ll.y), 0.0).rg;
+    }
+    if (uK > 0.5) {
+      // Le maillage proche suffit pour comparer le dépôt (~20 m) et son voisinage (~100 m).
+      vec2 texUV = uKx.zw + uv * uKx.xy;
+      float lod = max(0.0, log2(20.0 / uPhotoMeters.x));
+      vec2 nearby = textureLod(tK, texUV, lod).rg, area = textureLod(tK, texUV, lod + 2.3).rg;
+      float grey = nearby.r / max(nearby.g, .004), mean = area.r / max(area.g, .004);
+      // Au bord d'une image CTX, revenir à la teinte orbitale, commune aux tuiles voisines.
+      vec2 edge = min(texUV, 1.0 - texUV) * vec2(textureSize(tK, 0));
+      float interior = smoothstep(0.0, exp2(lod + 2.3), min(edge.x, edge.y));
+      float valid = interior * smoothstep(.3, .8, min(nearby.g, area.g));
+      vDeposit = valid * vec3(mean, clamp((grey - mean) / max(mean, .06), -.28, .28), 1.0);
+    }
   }
 #endif
   gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
@@ -487,42 +513,69 @@ uniform sampler2D tHD;
 uniform bool uHD;
 uniform float uEastHalf;
 #ifdef GROUND_DETAIL
-uniform sampler2D tGround;
-uniform vec3 uGroundUp, uGroundAxes, uGroundCell;
+uniform sampler2D tGround, tFields;
+uniform highp sampler3D tGroundNoise;
+uniform vec2 uPhotoMeters; // CTX et HiRISE, selon le niveau réellement affiché
+uniform float uGrainReady, uFieldsReady;
+uniform vec3 uGroundAxes, uGroundCell;
 uniform float uGroundMix;
 varying vec4 vGround;
 varying float vDust;
+varying vec2 vInertia;
+varying vec3 vDeposit;
 
-vec4 groundChip(ivec2 cell, vec2 local, vec2 dx, vec2 dy) {
+vec4 groundChip(sampler2D source, ivec2 cell, vec2 local, vec2 dx, vec2 dy, bool fields) {
   uint bits = uint(cell.x) * 1597334673u ^ uint(cell.y) * 3812015801u;
   bits = (bits ^ (bits >> 16u)) * 2246822519u;
   bits ^= bits >> 13u;
-  float angle = float(bits & 255u) * (6.2831853 / 256.0);
+  float angle = float(bits & 255u) * (6.2831853 / 256.0) - 3.14159;
   vec2 axis = vec2(cos(angle), sin(angle));
   float scale = 0.74 + float((bits >> 8u) & 255u) * (0.52 / 255.0);
   mat2 basis = mat2(axis, vec2(-axis.y, axis.x)) * scale;
   vec2 offset = vec2((bits >> 16u) & 255u, bits >> 24u) / 256.0;
-  vec4 sampleValue = textureGrad(tGround, basis * local + offset, basis * dx, basis * dy);
+  vec4 sampleValue = textureGrad(source, basis * local + offset, basis * dx, basis * dy);
+  if (fields) return sampleValue - 128.0 / 255.0;
   float height = (1.0 - sampleValue.a) * (255.0 / 140.0);
   return vec4(sampleValue.rgb - 128.0 / 255.0, height * height);
 }
 
-vec4 groundPlane(vec2 uv, vec2 origin, vec2 dx, vec2 dy) {
+vec4 groundPlane(sampler2D source, vec2 uv, vec2 origin, vec2 dx, vec2 dy, bool fields) {
   // Mélange par triangles adapté de Mikkelsen, « Practical Real-Time Hex-Tiling » (JCGT, 2022).
   ivec2 cell = ivec2(origin) + ivec2(floor(uv));
   vec2 f = fract(uv);
-  // Les deux triangles du carré partagent les mêmes fragments à chaque sommet et sur chaque bord.
   vec2 corner = f.x + f.y < 1.0 ? vec2(0.0) : vec2(1.0);
   vec2 edge = abs(f - corner);
   vec3 w = vec3(1.0 - edge.x - edge.y, edge.x, edge.y);
   w *= w;
   vec2 b = vec2(1.0 - corner.x, corner.y), c = b.yx;
-  vec4 blend = w.x * groundChip(cell + ivec2(corner), f - corner, dx, dy)
-             + w.y * groundChip(cell + ivec2(b), f - b, dx, dy)
-             + w.z * groundChip(cell + ivec2(c), f - c, dx, dy);
-  // Garder le contraste du grain et la hauteur moyenne des pierres dans les raccords.
-  return vec4(blend.rgb * inversesqrt(dot(w, w)), blend.a / dot(w, vec3(1.0)));
+  vec4 blend = vec4(0.0);
+  if (w.x > .0008) blend += w.x * groundChip(source, cell + ivec2(corner), f - corner, dx, dy, fields);
+  if (w.y > .0008) blend += w.y * groundChip(source, cell + ivec2(b), f - b, dx, dy, fields);
+  if (w.z > .0008) blend += w.z * groundChip(source, cell + ivec2(c), f - c, dx, dy, fields);
+  vec4 contrast = blend * inversesqrt(dot(w, w));
+  if (!fields) contrast.a = blend.a / dot(w, vec3(1.0)); // hauteur moyenne des petites pierres
+  return contrast;
 }
+vec4 groundMaterial(sampler2D source, vec3 p, vec3 origin, vec3 dx, vec3 dy, bool fields) {
+  vec4 v = vec4(0.0);
+  if (uGroundAxes.x > 0.0) v += uGroundAxes.x * groundPlane(source, p.zy, origin.zy, dx.zy, dy.zy, fields);
+  if (uGroundAxes.y > 0.0) v += uGroundAxes.y * groundPlane(source, p.xz, origin.xz, dx.xz, dy.xz, fields);
+  if (uGroundAxes.z > 0.0) v += uGroundAxes.z * groundPlane(source, p.xy, origin.xy, dx.xy, dy.xy, fields);
+  return v;
+}
+
+vec4 soilNoise(vec3 lattice) {
+  vec3 f = fract(lattice);
+  vec3 uvw = (floor(lattice) + f * f * (3.0 - 2.0 * f) + .5) / 32.0;
+  return textureLod(tGroundNoise, uvw, 0.0) * 2.0 - 1.0;
+}
+
+// Un pixel de la photo doit couvrir plusieurs pixels de l'écran pour appeler du détail.
+float missingDetail(float screenMeters, float sourceMeters, vec2 band) {
+  return smoothstep(band.x, band.y, sourceMeters)
+       * (1.0 - smoothstep(0.35, 1.0, screenMeters / sourceMeters));
+}
+
 #endif
 varying float vH;
 varying vec2 vUv;
@@ -553,11 +606,10 @@ void main() {
   albedo = mix(vec3(dot(albedo, vec3(0.3, 0.55, 0.15))), albedo, 0.9);
   // Image CTX en noir et blanc : son rapport à elle-même vue à 2,6 km par pixel module la carte couleur,
   // qui garde les teintes et les grandes nuances ; CTX n'ajoute que ce qui est plus fin qu'elle.
-  float kDet = 0.0, ctxGrey = 0.0;
+  float kDet = 0.0;
   if (uK > 0.5) {
     vec2 a = texture2D(tK, uKx.zw + vUv * uKx.xy).rg, a0 = texture2D(tK0, uK0x.zw + vUv * uK0x.xy).rg;
     float g = a.r / max(a.g, 0.004), g0 = a0.r / max(a0.g, 0.004);
-    ctxGrey = g;
     float r = clamp(pow((g + 0.02) / (g0 + 0.02), 2.2 * uKGain), 0.2, 3.5);
     // Trous de la mosaïque : pas de donnée, ni dans l'image ni dans sa référence (canal vert, voir maskedTexture).
     // Vers les pôles, givre et glace font ressortir les écarts de luminosité entre bandes CTX (une par orbite,
@@ -621,48 +673,93 @@ void main() {
   // plus marqué là où le terrain réel est accidenté. Chaque octave s'efface quand elle devient plus fine qu'un pixel.
   vec3 toCam = uCam - vPos;
   float dist = length(toCam), near = 1.0 - smoothstep(60.0, 900.0, dist);
-  float terrainGrade = length(vec2(se, sn));
+  float terrainGrade = length(vec2(se, sn)), coarseNoise = 1.0;
 #ifdef GROUND_DETAIL
   vec3 dx = dFdx(vGround.xyz), dy = dFdy(vGround.xyz);
-  if (uGroundMix > 0.0 && dist < 1.0) {
-    float radius = length(up - uGroundUp) * RP;
+  float height = 0.0, weight = 0.0;
+  if (uGroundMix > 0.0 && dist < ${GROUND_REACH}) {
     float frost = smoothstep(0.91, 0.99, abs(up.y)) * smoothstep(0.5, 0.8, orbitalTone);
-    float weight = uGroundMix * (1.0 - smoothstep(0.10, 0.15, radius))
-                 * (1.0 - max(frost, max(water, cover))) * (1.0 - photoMask);
-    if (weight > 0.0) {
-      vec3 p = vGround.xyz, w = uGroundAxes;
-      vec4 material = vec4(0.0);
-      if (w.x > 0.0) material += w.x * groundPlane(p.yz, uGroundCell.yz, dx.yz, dy.yz);
-      if (w.y > 0.0) material += w.y * groundPlane(p.zx, uGroundCell.zx, dx.zx, dy.zx);
-      if (w.z > 0.0) material += w.z * groundPlane(p.xy, uGroundCell.xy, dx.xy, dy.xy);
-      float region = vGround.w;
-      if (ctxMask > 0.0) {
-        // Comparer le pixel CTX du lieu à la moyenne voisine (4 pixels de côté, environ 20 m au niveau le plus fin).
-        vec2 area = textureLod(tK, uKx.zw + vUv * uKx.xy, 2.0).rg;
-        float mean = area.r / max(area.g, 0.004);
-        float local = clamp(6.0 * (mean - ctxGrey) / max(mean, 0.04), -1.0, 1.0);
-        region = mix(region, local, ctxMask * smoothstep(0.3, 0.8, area.g));
+    weight = uGroundMix * (1.0 - smoothstep(.85, ${GROUND_REACH}, dist))
+                 * (1.0 - max(frost, max(water, cover)));
+    // Les coordonnées de grain sont en cellules de deux mètres. L'aire projetée tient compte de la vue rasante.
+    float screenMeters = 2.0 * sqrt(length(cross(dx, dy)));
+    vec2 bands = vec2(0.65, 3.2); // formes de conduite, du gravier aux petites plaques
+    float fieldMix = mix(1.0, missingDetail(screenMeters, uPhotoMeters.x, bands), ctxMask);
+    fieldMix = mix(fieldMix, missingDetail(screenMeters, uPhotoMeters.y, bands), photoMask)
+             * (1.0 - smoothstep(.55, 3.2, screenMeters)) * uFieldsReady;
+    // CTX décrit déjà les variations de dizaines de mètres. Au sol, garder le travail pour le détail manquant.
+    coarseNoise -= weight * ctxMask * fieldMix;
+    // Au niveau HiRISE le plus fin, seul le grain sous le décimètre peut encore manquer.
+    float grainMix = mix(1.0, missingDetail(screenMeters, uPhotoMeters.x, vec2(.02,.12)), ctxMask);
+    grainMix = mix(grainMix, missingDetail(screenMeters, uPhotoMeters.y, vec2(.02,.12)), photoMask)
+             * (1.0 - smoothstep(.012,.050,screenMeters)) * uGrainReady;
+    if (weight > 0.0 && max(fieldMix, grainMix) > 0.0) {
+      float tone = orbitalTone * (1.0 - ctxMask * vDeposit.z) + ctxMask * vDeposit.x;
+      float deposit = ctxMask * vDeposit.y;
+      // TES situe les grandes régions. Pente et contraste CTX modulent les dépôts à l’intérieur.
+      // L’inertie seule ne distingue ni une dalle d’un bloc, ni la poussière du sable fin.
+      float estimate = .44 + .90 * min(terrainGrade, .35) + .36 * (.48 - tone);
+      float bulk = mix(estimate, vInertia.x / max(.004, vInertia.y), .90 * vInertia.y);
+      float surface = bulk + .16 * vGround.w + .042 * vDust + .95 * deposit;
+      float sand = (1.0 - smoothstep(.30, .43, surface)) * (1.0 - smoothstep(.09, .23, terrainGrade));
+      float bedrock = (1.0 - sand) * smoothstep(.47, .66, surface + .80 * terrainGrade);
+      float plates = bedrock * (1.0 - smoothstep(.045, .15, terrainGrade + .045 * vGround.w));
+      float rock = bedrock - plates, gravel = max(0.0, 1.0 - sand - bedrock);
+      float variation = 0.0;
+      if (fieldMix > 0.0) {
+        const float span = 8.0; // 16 m : séparer origine et reste pour raccorder les tuiles
+        vec3 coords = (vGround.xyz + mod(uGroundCell, span)) / span;
+        // Une origine commune aux tuiles porte les variations à 32 m et à 8 m.
+        // 512 cellules couvrent une période entière du bruit le plus large.
+        vec3 p = vGround.xyz + mod(uGroundCell, 512.0);
+        vec4 broad = soilNoise(p / 16.0), local = soilNoise(p / 4.0);
+        float photoDetail = 1.0 - smoothstep(.20, .95, screenMeters);
+        vec4 f = vec4(0.0);
+        if (photoDetail > 0.0) {
+          vec3 warp = .44 * broad.rgb + .16 * local.gbr;
+          f = photoDetail * groundMaterial(tFields, coords + warp, floor(uGroundCell / span),
+                                           dx / span, dy / span, true);
+        }
+        float field = gravel * (1.48 * f.r - .50 * abs(f.r)) + rock * f.g + plates * f.b;
+        if (sand > 0.0) {
+          // Des crêtes irrégulières se forment sur les contours d’un bruit étiré par le vent.
+          // Les coefficients entiers raccordent ses trois axes à chaque changement d’origine.
+          const vec3 wind = vec3(3., 7., -2.) / 8.;
+          vec3 bed = vec3(dot(p, wind), dot(p, vec3(2., -1., 1.) / 16.),
+                          dot(p, vec3(1., 0., 2.) / 16.)) + 1.7 * broad.brg + .68 * local.grb;
+          vec4 drift = soilNoise(bed);
+          float trace = abs(drift.r + .32 * drift.g + .25 * local.b);
+          float ridge = 1.0 - smoothstep(.012, .35, trace);
+          float exposure = smoothstep(-.45, .68, broad.g + .70 * local.a);
+          float width = max(abs(dot(dx, wind)), abs(dot(dy, wind))) + .15 * screenMeters;
+          float ripple = (ridge - .27) * (1.0 - smoothstep(.20, .95, width));
+          field += sand * ((.46 + .18 * local.g) * f.a + (.015 + .21 * exposure) * ripple);
+        }
+        // Légères variations de dépôt, lisibles là où les petits grains se confondent.
+        field += (.055 * local.a + .037 * broad.g) * (1.0 - .65 * photoMask);
+        variation += fieldMix * 1.65 * field;
+        height += fieldMix * .036 * field;
       }
-      float rock = smoothstep(0.12, 0.82, 0.32 + 2.1 * terrainGrade + (0.40 - orbitalTone) + 0.56 * region);
-      float sand = smoothstep(-0.15, 0.55, orbitalTone - 0.23 - 1.6 * terrainGrade - 0.48 * region);
-      float grain = mix(mix(material.r, material.b * 0.65, sand), material.g, rock) + 0.25 * material.r;
-      float exposed = smoothstep(-0.45, 0.45, mix(0.70 * vDust + 0.30 * vGround.w, region, ctxMask));
-      float stones = material.a * mix(0.12, 1.0, max(rock, 0.62 * exposed * (1.0 - sand)));
-      float pebbles = smoothstep(0.006, 0.12, stones) * weight;
-      albedo = mix(albedo, 1.14 * mix(vec3(dot(albedo, vec3(.3, .55, .15))), albedo, .65), pebbles);
-      // Plages de poussière et de roche à l'échelle de plusieurs mètres, visibles au-delà du grain fin.
-      albedo *= 1.0 + weight * (1.32 * grain - (1.0 - ctxMask) * (0.15 * vDust + 0.075 * vGround.w));
-      // Hauteur en cellules de deux mètres. Le soleil éclaire les facettes dans le repère du terrain.
-      float height = 0.0012 * grain + 0.060 * stones;
-      vec3 tx = cross(dy, up), ty = cross(up, dx);
-      float det = dot(dx, tx);
-      vec3 g = (dFdx(height) * tx + dFdy(height) * ty) * sign(det) / max(abs(det), 1e-8);
-      g = clamp(g, -0.85, 0.85);
-      se += weight * dot(g, east); sn += weight * dot(g, north);
+      if (grainMix > 0.0) {
+        vec4 m = groundMaterial(tGround, vGround.xyz, uGroundCell, dx, dy, false);
+        float grain = gravel * m.r + bedrock * m.g + sand * .65 * m.b;
+        float stones = m.a * (.78 * gravel + rock + .10 * plates);
+        variation += grainMix * (1.12 * grain - .24 * smoothstep(.015,.18,stones));
+        height += grainMix * (.0012 * grain + .028 * stones);
+      }
+      albedo *= 1.0 + weight * clamp(variation, -.66, .64);
     }
   }
+  // Les quatre pixels voisins calculent leurs dérivées, y compris au bord d'une photo.
+  vec2 dh = vec2(dFdx(height), dFdy(height));
+  if (weight > 0.0) {
+    vec3 tx = cross(dy, up), ty = cross(up, dx);
+    float det = dot(dx, tx);
+    vec3 g = clamp((dh.x * tx + dh.y * ty) * sign(det) / max(abs(det), 1e-8), -.85, .85);
+    se += weight * dot(g, east); sn += weight * dot(g, north);
+  }
 #endif
-  if (near > 0.0 && photoMask < 1.0) {
+  if (near > 0.0 && photoMask < 1.0 && coarseNoise > 0.0) {
     float px = dist * uPix, rough = 0.35 + 5.0 * terrainGrade, wl = 12.0, tone = 0.0, amp = 1.0;
     vec3 g = vec3(0.0);
     for (int i = 0; i < ${coarse ? 7 : 9}; i++) {
@@ -670,9 +767,9 @@ void main() {
       if (w > 0.0) { vec4 n = noised(vPos / wl + float(i) * 17.3); g += n.yzw * w * amp; tone += n.x * w * amp; }
       wl *= 0.5; amp *= 0.85;
     }
-    float k = 0.026 * rough * near * (1.0 - water) * (1.0 - 0.6 * kDet) * (1.0 - photoMask);
+    float k = 0.026 * rough * near * coarseNoise * (1.0 - water) * (1.0 - 0.6 * kDet) * (1.0 - photoMask);
     se += dot(g, east) * k; sn += dot(g, north) * k;
-    albedo *= 1.0 + 0.045 * tone * near * (1.0 - kDet);
+    albedo *= 1.0 + 0.045 * tone * near * coarseNoise * (1.0 - kDet);
   }
 
   vec3 n = normalize(up - uEx * (se * east + sn * north));
@@ -699,7 +796,10 @@ void main() {
     }
   }
 
-  vec4 a = atmosphere(uCam, -toCam / dist, dist, ${coarse ? 6 : 8});
+  // Sur 150 m, la densité de l’air varie peu (hauteur caractéristique de 11 km au sol).
+  // Un échantillon suffit ici pour la lumière et la transmission, deux sur le premier kilomètre.
+  int airSteps = dist < .15 ? 1 : (dist < 1.0 ? 2 : ${coarse ? 6 : 8});
+  vec4 a = atmosphere(uCam, -toCam / dist, dist, airSteps);
   vec3 pixel = display(col * a.a + a.rgb);
   if (uHD) {
     vec2 uv = uWx.zw + vUv * uWx.xy;
@@ -709,48 +809,77 @@ void main() {
   gl_FragColor = vec4(pixel, 1.0);
 }`;
 
-const edges = [[], [], [], []];   // indices des sommets de chaque bord
-const quadIndex = (() => {
-  const n = SEG + 1, idx = [];
-  for (let j = 0; j < SEG; j++) for (let i = 0; i < SEG; i++) {
-    const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-    idx.push(a, c, b, b, c, d);
-  }
-  // Jupes : chaque bord est doublé par une rangée enfoncée, pour boucher les jours entre tuiles de niveaux différents.
-  for (let i = 0; i < n; i++) { edges[0].push(i); edges[1].push(SEG * n + i); edges[2].push(i * n); edges[3].push(i * n + SEG); }
-  let s = n * n;
-  for (const e of edges) {
-    for (let i = 0; i < SEG; i++) idx.push(e[i], e[i + 1], s + i, e[i + 1], s + i + 1, s + i, e[i], s + i, e[i + 1], e[i + 1], s + i, s + i + 1);
-    s += n;
-  }
-  return new THREE.BufferAttribute(new Uint16Array(idx), 1);
-})();
-
-const tileSide = SEG + 1, vertexCount = tileSide * tileSide + 4 * tileSide;
-const tileUV = new THREE.BufferAttribute(new Float32Array(vertexCount * 2), 2);
-const tileSkirt = new THREE.BufferAttribute(new Uint8Array(vertexCount), 1);
-{
+function makeTileGrid(segments) {
+  const tileSide = segments + 1, vertexCount = tileSide * tileSide + 4 * tileSide;
+  const tileUV = new THREE.BufferAttribute(new Float32Array(vertexCount * 2), 2);
+  const tileSkirt = new THREE.BufferAttribute(new Uint8Array(vertexCount), 1);
+  const edges = [[], [], [], []], indices = [];
   let k = 0;
-  for (let j = 0; j < tileSide; j++) for (let i = 0; i < tileSide; i++, k++) tileUV.setXY(k, i / SEG, j / SEG);
-  for (const e of edges) for (const s of e) {
-    tileUV.setXY(k, tileUV.getX(s), tileUV.getY(s)); tileSkirt.setX(k++, 1);
+  for (let j = 0; j < tileSide; j++) for (let i = 0; i < tileSide; i++, k++) {
+    tileUV.setXY(k, i / segments, j / segments);
+    if (i < segments && j < segments) {
+      const b = k + 1, c = k + tileSide, d = c + 1;
+      indices.push(k, c, b, b, c, d);
+    }
   }
+  for (let i = 0; i < tileSide; i++) {
+    edges[0].push(i); edges[1].push(segments * tileSide + i);
+    edges[2].push(i * tileSide); edges[3].push(i * tileSide + segments);
+  }
+  // Doubler chaque bord par une jupe qui couvre la jointure entre deux niveaux.
+  for (const edge of edges) {
+    const start = k;
+    for (const v of edge) {
+      tileUV.setXY(k, tileUV.getX(v), tileUV.getY(v)); tileSkirt.setX(k++, 1);
+    }
+    for (let i = 0; i < segments; i++) {
+      const a = edge[i], b = edge[i + 1], c = start + i, d = c + 1;
+      indices.push(a, b, c, b, d, c, a, c, b, b, c, d);
+    }
+  }
+  const quadIndex = new THREE.BufferAttribute(new Uint16Array(indices), 1);
+  return { segments, tileSide, vertexCount, tileUV, tileSkirt, edges, quadIndex };
 }
+const tileGrids = [makeTileGrid(SEG), makeTileGrid(SEG / 2), makeTileGrid(SEG / 4)];
 
 /* ───────────── Textures, avec compte de références ───────────── */
 
 const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-let groundPhoto, groundPhotoTime = 0;
+const groundLayers = [
+  { file: 'ground-v2.webp', texture: shared.tGround, blend: shared.uGrainReady },
+  { file: 'ground-fields-v2.webp', texture: shared.tFields, blend: shared.uFieldsReady },
+  { file: 'ground-inertia-v1.webp', texture: shared.tInertia, blend: shared.uInertiaReady, global: true },
+];
 function loadGroundPhoto() {
-  if (groundPhoto) return;
-  groundPhoto = loadBitmap(DATA + 'ground-v2.webp').then(bmp => {
-    const tex = new THREE.Texture(bmp);
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.flipY = false; tex.anisotropy = Math.min(4, maxAniso);
-    tex.onUpdate = () => { bmp.close(); tex.onUpdate = null; };
-    tex.needsUpdate = true;
-    shared.tGround.value = tex; groundPhotoTime = simT;
-  }).catch(() => { groundPhoto = null; });
+  if (!shared.tGroundNoise.value) {
+    // Petit volume partagé entre les terrains, préparé une fois à la descente.
+    const data = new Uint8Array(32 ** 3 * 4);
+    let seed = 19333;
+    for (let i = 0; i < data.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      data[i] = seed >>> 24;
+    }
+    const noise = new THREE.Data3DTexture(data, 32, 32, 32);
+    noise.format = THREE.RGBAFormat;
+    noise.minFilter = noise.magFilter = THREE.LinearFilter;
+    noise.wrapS = noise.wrapT = noise.wrapR = THREE.RepeatWrapping;
+    noise.needsUpdate = true;
+    shared.tGroundNoise.value = noise;
+  }
+  for (const layer of groundLayers) {
+    if (layer.pending || layer.texture.value) continue;
+    layer.pending = true;
+    loadBitmap(DATA + layer.file).then(bmp => {
+      const tex = new THREE.Texture(bmp);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = layer.global ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+      if (layer.global) { tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter; }
+      tex.flipY = false; tex.anisotropy = Math.min(coarse ? 2 : 4, maxAniso);
+      tex.onUpdate = () => { bmp.close(); tex.onUpdate = null; };
+      tex.needsUpdate = true;
+      layer.texture.value = tex; layer.readyAt = simT;
+    }).catch(() => {}).finally(() => { layer.pending = false; });
+  }
 }
 const texCache = new Map();
 let texGen = 0;                      // compte les images reçues : les tuiles affichées revoient alors les leurs
@@ -788,14 +917,11 @@ function acquire(kind, l, x, y) {
     les trous ne débordent pas en liserés sombres, même lissés ou réduits. */
 function maskedTexture(bmp) {
   const w = bmp.width, h = bmp.height, px = pixelsOf(bmp), d = new Uint8Array(w * h * 2);
-  let fullCoverage = true;
   for (let i = 0, n = w * h; i < n; i++) {
     const v = px[i * 4];
     if (v > 2) { d[i * 2] = v; d[i * 2 + 1] = 255; }
-    else fullCoverage = false;
   }
   const t = new THREE.DataTexture(d, w, h, THREE.RGFormat, THREE.UnsignedByteType);
-  t.userData.fullCoverage = fullCoverage;
   t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
   t.anisotropy = maxAniso; t.needsUpdate = true;
   return t;
@@ -844,6 +970,11 @@ class Node {
     this.l = l; this.x = x; this.y = y;
     this.size = 180 / 2 ** l;
     this.lonW = -180 + x * this.size; this.latN = 90 - y * this.size;
+    // Le relief global a un point tous les 200 m. Ses petites tuiles partagent une
+    // maille de 3 à 7 m, assez fine pour les dépôts CTX. Jezero garde son maillage de 1,7 m.
+    const lastFullGrid = coarse ? 15 : 16;
+    const extra = l > lastFullGrid && !isleOf(this.lonW, this.latN, this.size) ? l - lastFullGrid : 0;
+    this.layout = tileGrids[extra];
     this.latC = this.latN - this.size / 2; this.lonC = this.lonW + this.size / 2;
     this.dir = dirOf(this.latC, this.lonC);
     this.center = this.dir.clone().multiplyScalar(R);
@@ -877,15 +1008,16 @@ class Node {
       .catch(() => { if (this.gen !== gen || this.state !== LOADING) return; this.dispose(); this.retry = performance.now() + 4000; });
   }
   createMesh() {
+    const { segments, tileSide, vertexCount, edges, quadIndex, tileUV, tileSkirt } = this.layout;
     const pos = new Float32Array(vertexCount * 3), up = new Float32Array(vertexCount * 3);
     const sinLon = new Float64Array(tileSide), cosLon = new Float64Array(tileSide);
     for (let i = 0; i < tileSide; i++) {
-      const lon = (this.lonW + this.size * i / SEG) * DEG;
+      const lon = (this.lonW + this.size * i / segments) * DEG;
       sinLon[i] = Math.sin(lon); cosLon[i] = Math.cos(lon);
     }
     let k = 0;
     for (let j = 0; j < tileSide; j++) {
-      const lat = (this.latN - this.size * j / SEG) * DEG, sinLat = Math.sin(lat), cosLat = Math.cos(lat);
+      const lat = (this.latN - this.size * j / segments) * DEG, sinLat = Math.sin(lat), cosLat = Math.cos(lat);
       for (let i = 0; i < tileSide; i++, k++) {
         const x = cosLat * cosLon[i], z = -cosLat * sinLon[i];
         up[k * 3] = x; up[k * 3 + 1] = sinLat; up[k * 3 + 2] = z;
@@ -909,10 +1041,10 @@ class Node {
     const groundCell = centerInCells.clone().floor();
     const m = new THREE.ShaderMaterial({
       vertexShader: terrainVert, fragmentShader: terrainFrag,
-      defines: this.l >= 14 ? { GROUND_DETAIL: 1 } : {},
+      defines: this.l >= 12 ? { GROUND_DETAIL: 1 } : {},
       uniforms: {
         uGroundPhase: { value: centerInCells.sub(groundCell) }, uGroundCell: { value: groundCell },
-        uGroundFallback: { value: true },
+        uPhotoMeters: { value: new THREE.Vector2(1000, 1000) },
         ...shared, tColor: { value: this.res[0].tex }, tNorm: { value: this.res[1].tex },
         ...hemi[this.x >> this.l], uEastHalf: { value: this.x >> this.l }, uWx: { value: xf(0) },
         tK: { value: blank }, tK0: { value: blank }, tI: { value: blank }, tI0: { value: blank },
@@ -935,12 +1067,13 @@ class Node {
     if (this.rebuild && (!fn || fn === this.fineRef)) { this.rebuild = false; return; }
     if (!this.mesh) this.createMesh();
     const tx = this.x >> Math.max(0, this.l - HL), ty = this.y >> Math.max(0, this.l - HL);
+    const { segments, tileSide, edges } = this.layout;
     const hh = this.grid;
     let sum = 0, lowest = Infinity, highest = -Infinity, k = 0;
     for (let j = 0; j < tileSide; j++) {
-      const lat = this.latN - this.size * j / SEG;
+      const lat = this.latN - this.size * j / segments;
       for (let i = 0; i < tileSide; i++, k++) {
-        const lon = this.lonW + this.size * i / SEG;
+        const lon = this.lonW + this.size * i / segments;
         const h = fn ? sampleFine(fn, lat, lon) / 1000 : hi ? sampleHi(hi, tx, ty, lat, lon) : sampleLow(lat, lon);
         hh[k] = h; sum += h; lowest = Math.min(lowest, h); highest = Math.max(highest, h);
       }
@@ -1064,11 +1197,10 @@ function applyImages(n) {
   if (k) u.uKx.value = xfAt(n, k.l);
   u.tI.value = i ? i.tex : blank; u.tI0.value = i0 ? i0.tex : blank; u.uI.value = i && i0 ? 1 : 0;
   if (i) u.uIx.value = xfAt(n, i.l);
-  const fullHiRISE = i?.tex.userData.fullCoverage && i0?.tex.userData.fullCoverage;
-  // Au-delà de 62°, le shader atténue CTX, même sur une image complète.
-  const fullCTX = k?.tex.userData.fullCoverage && k0?.tex.userData.fullCoverage
-    && Math.max(Math.abs(n.latN), Math.abs(n.latN - n.size)) < 62;
-  u.uGroundFallback.value = !(fullHiRISE || fullCTX);
+  // Largeur géométrique moyenne d'un pixel sur la sphère, y compris si un parent est encore affiché.
+  const tileMeters = n.size * DEG * R * 1000 * Math.sqrt(Math.max(.0001, Math.cos(n.latC * DEG)));
+  if (k) u.uPhotoMeters.value.x = tileMeters / (u.uKx.value.x * k.tex.image.width);
+  if (i) u.uPhotoMeters.value.y = tileMeters / (u.uIx.value.x * i.tex.image.width);
 }
 /** Un relief plus fin est arrivé : la tuile sera refaite (sur place, l'ancienne reste affichée jusque-là). */
 function refreshFine(n) {
@@ -1293,10 +1425,11 @@ function shownRadius(lat, lon, ex) {
   lon = wrap180(lon);
   const n = shownNode(lat, lon);
   if (!n) return null;
-  const g = n.grid, N = SEG + 1, sea = shared.uSea.value;
-  const fx = clamp((lon - n.lonW) / n.size * SEG, 0, SEG), fy = clamp((n.latN - lat) / n.size * SEG, 0, SEG);
-  const i = Math.min(fx | 0, SEG - 1), j = Math.min(fy | 0, SEG - 1);
-  const vert = (ii, jj, out) => dirOf(n.latN - n.size * jj / SEG, n.lonW + n.size * ii / SEG, out).multiplyScalar(R + ex * Math.max(g[jj * N + ii], sea));
+  const { segments, tileSide: N } = n.layout;
+  const g = n.grid, sea = shared.uSea.value;
+  const fx = clamp((lon - n.lonW) / n.size * segments, 0, segments), fy = clamp((n.latN - lat) / n.size * segments, 0, segments);
+  const i = Math.min(fx | 0, segments - 1), j = Math.min(fy | 0, segments - 1);
+  const vert = (ii, jj, out) => dirOf(n.latN - n.size * jj / segments, n.lonW + n.size * ii / segments, out).multiplyScalar(R + ex * Math.max(g[jj * N + ii], sea));
   // Mêmes triangles que quadIndex : (a, c, b) et (b, c, d), séparés par la diagonale b–c.
   if ((fx - i) + (fy - j) <= 1) { vert(i, j, sA); vert(i + 1, j, sB); vert(i, j + 1, sC); }
   else { vert(i + 1, j + 1, sA); vert(i + 1, j, sB); vert(i, j + 1, sC); }
@@ -1838,14 +1971,17 @@ function finishCamera() {
   shared.uCam.value.copy(camera.position);
   if (walk.on && !shared.uGroundUp.value.equals(walk.up)) {
     shared.uGroundUp.value.copy(walk.up);
-    // Sur 150 m, une seule normale suffit pour choisir les projections visibles.
+    // Une normale suffit à choisir les projections sur les quelques kilomètres visibles au sol.
     const w = shared.uGroundAxes.value.copy(walk.up);
     w.multiply(w); w.multiply(w); w.multiply(w);
     const cut = 0.035 * (w.x + w.y + w.z);
     w.set(Math.max(0, w.x - cut), Math.max(0, w.y - cut), Math.max(0, w.z - cut));
     w.divideScalar(w.x + w.y + w.z);
   }
-  shared.uGroundMix.value = walk.on && sGroundDetail.checked && shared.tGround.value ? smooth(0, 0.35, simT - groundPhotoTime) : 0;
+  shared.uGroundMix.value = walk.on && sGroundDetail.checked && (shared.tFields.value || shared.tGround.value) ? 1 : 0;
+  if (shared.uGroundMix.value) for (const layer of groundLayers) {
+    if (layer.texture.value && layer.blend.value < 1) layer.blend.value = smooth(0, .35, simT - layer.readyAt);
+  }
   shared.uHs.value = 11 * (0.5 + 0.5 * ex);
   const mid = Math.sqrt(camera.near * skyFar);         // la passe du ciel garde son far : l'atmosphère se voit loin
   skyRoot.position.copy(camera.position); skyRoot.scale.setScalar(mid); skyRoot.rotation.y = sun.lon * DEG;
