@@ -102,6 +102,7 @@ test('Menu : on passe des satellites à Mars et retour', async ({ page }) => {
   await page.getByRole('button', { name: /Les plus beaux sites/ }).click();
   await page.getByRole('button', { name: /Delta de Jezero/ }).click();
   await expect(page.locator('#siteRelief')).toContainText('1,6 m');
+  await expect(page.getByRole('button', { name: 'Voler en jet' })).toBeVisible();
   await page.getByRole('button', { name: 'Se poser ici' }).click();
   await expect(page.getByRole('radio', { name: /Transporteur/ })).toBeVisible();
   await page.keyboard.press('Escape');
@@ -112,6 +113,38 @@ test('Menu : on passe des satellites à Mars et retour', async ({ page }) => {
   await page.getByRole('button', { name: 'Menu' }).click();
   await page.getByRole('link', { name: /Satellites/ }).click();
   await expect(page.locator('#start')).toBeVisible();
+});
+
+// Une crête près du pôle : le suivi de terrain garde le jet et sa caméra au-dessus du sol.
+test('Mars : Alizé franchit une crête et le pôle en gardant sa hauteur', async ({ page }) => {
+  await page.goto('/mars/jet.js');
+  const flight = await page.evaluate(async () => {
+    const THREE = await import('./three.module.min.js');
+    const {createJet} = await import('./jet.js');
+    const jet = createJet(new THREE.Scene());
+    const up = new THREE.Vector3(Math.sin(.001), Math.cos(.001), 0);
+    const forward = new THREE.Vector3(-Math.cos(.001), Math.sin(.001), 0);
+    const floor = v => 3389.5 + .32 * Math.exp(-(((v.x / v.length() - .00045) / .00008) ** 2));
+    const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
+    jet.start();
+    jet.pose(up, forward, floor, pos, quat);
+    let minHeight = Infinity, minCamera = Infinity, peak = 0;
+    for (let i = 0; i < 1200; i++) {
+      if (i === 600) jet.toggle();
+      jet.fly(.05, up, forward, floor, 0, 0, 0, false, false);
+      jet.pose(up, forward, floor, pos, quat, true, .05);
+      minHeight = Math.min(minHeight, jet.radius - floor(up));
+      peak = Math.max(peak, jet.radius);
+      minCamera = Math.min(minCamera, pos.length() - floor(pos));
+    }
+    return {minHeight, minCamera, peak, x: up.x, endHeight: jet.clearance, tangent: up.dot(forward)};
+  });
+  expect(flight.minHeight).toBeGreaterThan(.044);
+  expect(flight.minCamera).toBeGreaterThan(.003);
+  expect(flight.peak).toBeGreaterThan(3389.87);
+  expect(flight.x).toBeLessThan(0);
+  expect(flight.endHeight).toBeCloseTo(.15, 3);
+  expect(flight.tangent).toBeCloseTo(0, 9);
 });
 
 test('Mars : repères gardés au rechargement, mesure de distance au clic', async ({ page }) => {
