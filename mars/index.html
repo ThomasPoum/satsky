@@ -24,6 +24,8 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1
 #cv{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none}
 #cv.pick{cursor:crosshair}
 #cv.drag{cursor:grabbing}
+#cv.pilot{cursor:crosshair}
+#flightCenter{position:fixed;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);border:1px solid #fff9;border-radius:50%;box-shadow:0 0 2px #332821;pointer-events:none}
 #ov{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
 #labels{position:fixed;inset:0;overflow:hidden;pointer-events:none}
 .lb{position:absolute;left:0;top:0;padding:6px 8px;font-size:12px;letter-spacing:.02em;color:var(--ice);white-space:nowrap;pointer-events:none;
@@ -104,6 +106,7 @@ input[type=range]:disabled{opacity:.4}
 #coverageKey{position:fixed;left:14px;top:calc(var(--st) + 60px);padding:5px 9px;border-radius:6px;background:#101b25ed;color:#88f5de;pointer-events:none;font-size:12px}
 #tools #toolGroup{margin-bottom:2px}#vehicleChoice label{border-bottom:1px solid var(--line);min-height:40px}
 #panel details{color:var(--dim);font-size:12px}#panel summary{cursor:pointer;color:var(--ink);min-height:30px}
+#flightPanel output{margin-left:auto;color:var(--amber);font-variant-numeric:tabular-nums}
 #guideDistance{white-space:normal}#guide{max-width:190px}
 @media(max-width:640px){#side{right:7px;bottom:calc(var(--sb) + 26px);max-width:calc(100vw - 14px)}#dock .b,#groundBar .b{padding:0 8px;min-height:38px;font-size:13px}#hud{bottom:calc(var(--sb) + 72px)}.sheet,#tools,#panel{max-height:calc(100dvh - 144px)}}
 </style>
@@ -112,6 +115,7 @@ input[type=range]:disabled{opacity:.4}
 <canvas id="cv" tabindex="0" aria-label="Mars en 3D. Glisser pour tourner, molette ou pincement pour zoomer."></canvas>
 <canvas id="ov" aria-hidden="true"></canvas>
 <div id="labels"></div>
+<div id="flightCenter" hidden aria-hidden="true"></div>
 
 <div id="top"><h1>Mars</h1></div>
 
@@ -139,21 +143,32 @@ input[type=range]:disabled{opacity:.4}
       <img class="coverPhoto" id="atlasPhoto" alt="Photo orbitale HiRISE du site">
       <h3 id="siteName"></h3><p id="siteDesc"></p>
       <dl><dt>Photo</dt><dd>HiRISE · 0,25 à 1 m/pixel selon le cliché</dd><dt>Relief</dt><dd id="siteRelief"></dd><dt>Position</dt><dd id="sitePos"></dd></dl>
-      <div class="row"><button class="b" id="bFlySite">Survoler</button><button class="b primary" id="bLandSite">Se poser ici</button><button class="b primary" id="bGuideSite" hidden>Me guider</button></div>
+      <button class="b" id="bJetSite">Voler en jet</button>
+      <div class="row"><button class="b" id="bFlySite">Voir en orbite</button><button class="b primary" id="bLandSite">Se poser ici</button><button class="b primary" id="bGuideSite" hidden>Me guider</button></div>
     </div>
     <div id="destinationBody" hidden>
-      <button class="action" data-near><span>HD la plus proche<small>Depuis votre position au sol</small></span></button>
+      <button class="action" data-near><span>HD la plus proche<small>Depuis votre position</small></span></button>
       <label for="roverDestination">Mes repères</label><select id="roverDestination"></select>
       <button class="b" id="bEndGuide" hidden>Arrêter le guidage</button>
       <div class="row"><button class="b" id="groundTools">Outils</button><button class="b" id="groundSettings">Réglages</button></div>
     </div>
     <p id="atlasStatus" role="status" hidden></p>
   </section>
+  <section id="flightPanel" class="sheet" hidden aria-labelledby="flightTitle">
+    <div class="sheetHead"><h2 id="flightTitle">Piloter Alizé</h2><button class="close" aria-label="Fermer" data-close>×</button></div>
+    <label for="flightHeight">Hauteur de survol <output id="flightHeightOut" for="flightHeight">100 m</output></label>
+    <input id="flightHeight" type="range" min="60" max="650" step="10" value="100">
+    <label for="flightSpeed">Vitesse de croisière <output id="flightSpeedOut" for="flightSpeed">330 km/h</output></label>
+    <input id="flightSpeed" type="range" min="120" max="600" step="10" value="330">
+    <p>Déplacez la souris à gauche ou à droite pour virer, en haut pour monter, en bas pour descendre. Ramenez-la au centre pour garder le cap et la hauteur au-dessus du relief. La molette règle la vitesse.</p>
+    <p>Avec les flèches ou le joystick, gauche et droite font virer, haut et bas règlent la vitesse. R monte, F descend. Maintenez Maj pour accélérer ou Espace pour ralentir.</p>
+  </section>
   <div id="cameraPanel" class="sheet" hidden>
     <div class="sheetHead"><h2>Caméra</h2><button class="close" aria-label="Fermer" data-close>×</button></div>
     <button class="b" id="bRoverView" title="Changer de vue (C)">Vue cockpit</button>
+    <p id="flightCameraHelp" hidden>Gardez le bouton droit enfoncé et glissez pour regarder autour du jet. En vue extérieure, Ctrl + molette règle le zoom. Sur écran tactile, glissez pour regarder et pincez pour zoomer. C change de vue.</p>
     <label><input id="stableHorizon" type="checkbox"> Horizon stable en cockpit</label>
-    <p>Flèches ou joystick pour conduire. Maj accélère, V garde la vitesse et Espace freine. En vue extérieure, utilisez la molette ou pincez pour zoomer.</p>
+    <p id="driveHelp">Flèches ou joystick pour conduire. Maj accélère, V garde la vitesse et Espace freine. En vue extérieure, utilisez la molette ou pincez pour zoomer.</p>
   </div>
   <div id="panel" hidden>
     <div class="sheetHead"><h2>Réglages</h2><button class="close" aria-label="Fermer" data-close>×</button></div>
@@ -193,6 +208,7 @@ input[type=range]:disabled{opacity:.4}
       <label><input type="radio" name="vehicle" value="foot" checked> À pied</label>
       <label><input type="radio" name="vehicle" value="light"> Rover léger <small>6 roues · 144 km/h</small></label>
       <label><input type="radio" name="vehicle" value="heavy"> Transporteur <small>8 roues · 250 km/h</small></label>
+      <label><input type="radio" name="vehicle" value="jet"> Jet Alizé <small>100 m du sol · 120 à 600 km/h</small></label>
     </fieldset>
     <p id="tHint"></p>
     <button class="b primary" id="bDepart" hidden>Partir de ce site</button>
@@ -215,6 +231,7 @@ input[type=range]:disabled{opacity:.4}
   <div class="row" id="groundBar" hidden>
     <button class="b" id="bDestination" aria-controls="atlas" aria-expanded="false">Destination</button>
     <button class="b" id="bCamera" aria-controls="cameraPanel" aria-expanded="false">Caméra</button>
+    <button class="b" id="bFlight" aria-expanded="false" aria-controls="flightPanel" hidden>Pilotage</button>
     <button class="b" id="bCruise" title="Garder la vitesse (V). Espace pour freiner." aria-pressed="false" hidden>Régulateur</button>
     <button class="b" id="bUp">Repartir</button>
   </div>
@@ -235,7 +252,7 @@ input[type=range]:disabled{opacity:.4}
   <p id="loadMsg">Mars arrive…</p><div id="bar"><i></i></div>
   <div id="fileHelp" hidden>
     <a href="https://thomaspoum.github.io/satsky/mars/">Jouer à Mars en ligne</a>
-    <p>Pour tester cette copie, lance <code>npm run serve</code> dans le dossier du projet et ouvre l’adresse indiquée.</p>
+    <p>Pour jouer sur ce Mac, ouvre <a href="http://localhost:8765/mars/">Mars sur le serveur local</a>. S’il est arrêté, lance <code>npm run serve</code> dans le dossier du projet.</p>
   </div>
 </div>
 
@@ -246,7 +263,7 @@ if (location.protocol === 'file:') {
   document.getElementById('bar').hidden = true;
   document.getElementById('fileHelp').hidden = false;
 } else {
-  import('./mars.js?v=25').catch(error => {
+  import('./mars.js?v=26').catch(error => {
     console.error(error);
     document.getElementById('loadMsg').textContent = 'Impossible de démarrer la 3D. Recharge la page ou essaie un autre navigateur.';
     document.getElementById('bar').hidden = true;

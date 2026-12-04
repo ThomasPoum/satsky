@@ -1,7 +1,9 @@
 // Un lot de voiles transparents pour le sillage. Les positions sont en kilomètres.
 import * as THREE from './three.module.min.js';
 
-function dustTexture() {
+let stamp;
+export function cloudStamp() {
+  if (stamp) return stamp;
   const size = 64, pixels = new Uint8Array(size * size);
   const noise = new Float32Array(32 * 32);
   let seed = 9241;
@@ -27,7 +29,7 @@ function dustTexture() {
   const texture=new THREE.DataTexture(pixels,size,size,THREE.RedFormat);
   texture.magFilter=THREE.LinearFilter; texture.minFilter=THREE.LinearMipmapLinearFilter;
   texture.generateMipmaps=true; texture.needsUpdate=true;
-  return texture;
+  return stamp=texture;
 }
 
 export function createVehicleDust(scene, coarse) {
@@ -44,7 +46,7 @@ export function createVehicleDust(scene, coarse) {
   }
   const origins=attribute('origin',3), velocities=attribute('drift',3);
   const lives=attribute('life',4), spins=attribute('spin',2);
-  const uniforms={stamp:{value:dustTexture()},time:{value:0},up:{value:new THREE.Vector3()},day:{value:1}};
+  const uniforms={stamp:{value:cloudStamp()},time:{value:0},up:{value:new THREE.Vector3()},day:{value:1}};
   const material=new THREE.ShaderMaterial({
     transparent:true, depthWrite:false, uniforms,
     vertexShader:`
