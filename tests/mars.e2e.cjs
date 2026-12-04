@@ -115,30 +115,37 @@ test('Menu : on passe des satellites à Mars et retour', async ({ page }) => {
   await expect(page.locator('#start')).toBeVisible();
 });
 
-// Une crête près du pôle : le suivi de terrain garde le jet et sa caméra au-dessus du sol.
-test('Mars : Alizé suit la souris, règle sa vitesse et franchit une crête près du pôle', async ({ page }) => {
+// Une crête puis une plaine plus basse séparent la garde au sol de l’altitude de consigne.
+test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-dessus de la plaine', async ({ page }) => {
   await page.goto('/mars/jet.js');
   const flight = await page.evaluate(async () => {
     const THREE = await import('./three.module.min.js');
     const {createJet, readJetMouse} = await import('./jet.js');
-    const jet = createJet(new THREE.Scene());
+    const mean = 3389.5, jet = createJet(new THREE.Scene(),mean);
     const up = new THREE.Vector3(Math.sin(.001), Math.cos(.001), 0);
     const forward = new THREE.Vector3(-Math.cos(.001), Math.sin(.001), 0);
-    const floor = v => 3389.5 + .32 * Math.exp(-(((v.x / v.length() - .00045) / .00008) ** 2));
+    const floor = v => {
+      const x = v.x/v.length();
+      return mean-2 + .32*Math.exp(-(((x-.00045)/.00008)**2)) - .5*THREE.MathUtils.smoothstep(-x,.0006,.0012);
+    };
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
     jet.start();
     jet.pose(up, forward, floor, pos, quat);
-    let minHeight = Infinity, minCamera = Infinity, peak = 0, topSpeed = 0;
+    let minHeight = Infinity, minCamera = Infinity, peak = 0, topSpeed = 0, measuredKmh = 0;
+    const previous = new THREE.Vector3();
     for (let i = 0; i < 1200; i++) {
       if (i === 600) jet.toggle();
+      previous.copy(up);
       jet.fly(.05, up, forward, floor, 0, 0, 0, i < 600, false);
       jet.pose(up, forward, floor, pos, quat, true, .05);
       minHeight = Math.min(minHeight, jet.radius - floor(up));
       peak = Math.max(peak, jet.radius);
       topSpeed = Math.max(topSpeed, jet.speed*3.6);
+      if (i === 590) measuredKmh = previous.angleTo(up)*jet.radius*3600/.05;
       minCamera = Math.min(minCamera, pos.length() - floor(pos));
     }
-    const ridge = {minHeight, minCamera, peak, topSpeed, x: up.x, endHeight: jet.clearance, tangent: up.dot(forward)};
+    const ridge = {minHeight, minCamera, peak:peak-mean, topSpeed, measuredKmh, x:up.x,
+      endAltitude:(jet.radius-mean)*1000, endHeight:jet.clearance, tangent:up.dot(forward)};
     jet.start();
     const flat = () => 3389.5, stick = new THREE.Vector2();
     up.set(0,1,0); forward.set(0,0,-1);
@@ -148,24 +155,34 @@ test('Mars : Alizé suit la souris, règle sa vitesse et franchit une crête pr�
     const neutral = mouse(225,185).toArray();
     mouse(418,42);
     for (let i=0; i<20; i++) jet.fly(.05,up,forward,flat,1,stick.x,stick.y,false,false);
-    const right = forward.x, height = jet.targetHeight, speed = jet.speed*3.6;
-    jet.setSpeed(900);
+    const right = forward.x, height = jet.targetAltitude, speed = jet.speed*3.6;
+    const side = forward.clone().cross(up).normalize();
+    jet.fly(.05,up,forward,flat,0,0,0,false,false,true);
+    const lookDrift = forward.dot(side);
+    jet.zoom(20);
+    jet.pose(up,forward,flat,pos,quat,true,.05);
+    const cameraRange = pos.distanceTo(up.clone().multiplyScalar(jet.radius));
+    jet.setSpeed(5000);
     const upper = jet.targetKmh, leftDown = mouse(22,338).toArray();
     jet.fly(.05,up,forward,flat,-1,stick.x,stick.y,false,true);
-    const slower = jet.speed*3.6 < speed, lowerTarget = jet.targetKmh < upper, descending = jet.targetHeight < height;
+    const slower = jet.speed*3.6 < speed, lowerTarget = jet.targetKmh < upper, descending = jet.targetAltitude < height;
     jet.setSpeed(0);
-    return {...ridge,neutral,right,height,speed,upper,leftDown,slower,lowerTarget,descending,lower:jet.targetKmh};
+    return {...ridge,neutral,right,height,speed,lookDrift,cameraRange,upper,leftDown,slower,lowerTarget,descending,lower:jet.targetKmh};
   });
   expect(flight.minHeight).toBeGreaterThanOrEqual(.1 - 1e-9);
   expect(flight.minCamera).toBeGreaterThan(.003);
-  expect(flight.peak).toBeGreaterThan(3389.87);
+  expect(flight.peak).toBeGreaterThan(-1.6);
   expect(flight.x).toBeLessThan(0);
-  expect(flight.endHeight).toBeCloseTo(.1, 3);
-  expect(flight.topSpeed).toBeCloseTo(600, 4);
-  expect(flight.topSpeed).toBeLessThanOrEqual(600);
+  expect(flight.endAltitude).toBeCloseTo(-1900, 2);
+  expect(flight.endHeight).toBeCloseTo(.6, 3);
+  expect(flight.measuredKmh).toBeCloseTo(2400, 0);
+  expect(flight.topSpeed).toBeCloseTo(2400, 4);
+  expect(flight.topSpeed).toBeLessThanOrEqual(2400);
   expect(flight.tangent).toBeCloseTo(0, 9);
-  expect(flight).toMatchObject({neutral:[0,0],leftDown:[-1,-1],lower:120,upper:600,slower:true,lowerTarget:true,descending:true});
+  expect(flight).toMatchObject({neutral:[0,0],leftDown:[-1,-1],lower:120,upper:2400,slower:true,lowerTarget:true,descending:true});
   expect(flight.right).toBeGreaterThan(.05);
+  expect(flight.lookDrift).toBeCloseTo(0, 9);
+  expect(flight.cameraRange).toBeCloseTo(.42, 4);
   expect(flight.height).toBeGreaterThan(100);
   expect(flight.speed).toBeGreaterThan(330);
 });
