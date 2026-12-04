@@ -291,6 +291,15 @@ export function createRover(scene, type = 'light') {
   }
   const matrix = new THREE.Matrix4();
   const rover = {
+    dustScale: tireScale,
+    dustContacts(sources) {
+      // L'essieu qui laisse le sillage change quand la marche s'inverse.
+      const axle = this.speed < 0 ? 0 : axles.length - 1;
+      for (let side = 0; side < 2; side++) {
+        sources[side].set(side ? halfWidth : -halfWidth, travel[side * axles.length + axle], axles[axle])
+          .multiplyScalar(.001).applyQuaternion(root.quaternion).add(base);
+      }
+    },
     cruise: 0, odometer: 0, stableHorizon: false, cockpit: false, speed: 0, steering: 0, distance: 0.014, yaw: 0, pitch: 0,
     start() { this.odometer=0; this.cruise=0; filteredUp.set(0,0,0); tracks.reset(); showSpeed(0); this.steering=0; this.distance=spec.chase; root.visible = true; this.cockpit = false; this.speed = this.pitch = 0; this.yaw = -0.55; },
     stop() { this.cruise=0; tracks.reset(); shadow.visible=false; root.visible = false; this.speed = 0; },

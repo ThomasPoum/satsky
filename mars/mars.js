@@ -4,6 +4,7 @@ import * as THREE from './three.module.min.js';
 
 import { createRover } from './rover.js';
 import { createJet } from './jet.js';
+import { createVehicleDust } from './vehicle-dust.js';
 
 const R = 3389.5, DEG = Math.PI / 180;
 const SEG = 48;            // segments par côté de tuile
@@ -1301,6 +1302,27 @@ vehicleChoice.onchange = e => {
 };
 const groundId = v => (shownNode(latOf(v), lonOf(v))?.gridRevision ?? -1) + shared.uSea.value / 100;
 const groundUnder = (v, ex) => groundR(latOf(v), lonOf(v), ex);
+const dustSources = [new THREE.Vector3(), new THREE.Vector3()], dustRight = new THREE.Vector3();
+let vehicleDust;
+function updateVehicleDust(dt) {
+  const jet = flyingJet(), speed = activeVehicle.speed;
+  let strength = Math.abs(speed) < .35 ? 0 : 1 - smooth(0, .8, shared.uWet.value);
+  if (jet) strength *= (1 - smooth(.060, .110, activeVehicle.clearance)) * .65;
+  if (strength && shared.uWet.value && heightAt(latOf(walk.up), lonOf(walk.up)) <= shared.uSea.value) strength = 0;
+  if (strength) {
+    vehicleDust ??= createVehicleDust(scene, coarse);
+    if (jet) {
+      dustRight.crossVectors(walk.fwd, walk.up).normalize();
+      for (let side = 0; side < 2; side++) {
+        const p = dustSources[side].copy(walk.up).multiplyScalar(activeVehicle.radius)
+          .addScaledVector(walk.fwd, -.010).addScaledVector(dustRight, side ? .005 : -.005);
+        p.setLength(groundUnder(p));
+      }
+    } else activeVehicle.dustContacts(dustSources);
+  }
+  vehicleDust?.update(dt, dustSources, walk.up, walk.fwd, speed, jet ? 8 : activeVehicle.dustScale,
+    strength, smooth(-.10, .35, walk.up.dot(shared.uSun.value)));
+}
 /** Pose au sol (position et orientation) au rayon r, d'après walk.up, walk.fwd, walk.pitch. */
 function walkPose(r, outP, outQ) {
   outP.copy(walk.up).multiplyScalar(r);
@@ -1321,6 +1343,7 @@ function land(lat, lon, vehicle = false) {
   setCoverage(false);
   destination = null;
   refreshDestinations();
+  vehicleDust?.reset();
   activeVehicle?.stop();
   driving = !!vehicle;
   if (driving) {
@@ -1356,6 +1379,7 @@ function orbitAbove(ex, north = false) {
 /** Repartir : remonte en douceur vers la vue orbitale au-dessus du point, nord en haut, et rend l'exagération d'avant. */
 function leaveGround() {
   if (!walk.on || walk.trans?.kind === 'up') return;
+  vehicleDust?.reset();
   closeMenus(); destination = null;
   driving = false; activeVehicle?.stop();
   orbitAbove(walk.prevEx, true);
@@ -1365,6 +1389,7 @@ function leaveGround() {
 }
 /** Quitte le sol tout de suite (un vol commence). */
 function dropGround() {
+  vehicleDust?.reset();
   closeMenus(); destination = null;
   driving = false; activeVehicle?.stop();
   orbitAbove(walk.prevEx);
@@ -1449,6 +1474,7 @@ function groundCamera(dt) {
     if (driving) {
       walk.eye = flyingJet() ? activeVehicle.radius : groundUnder(walk.up);
       activeVehicle.pose(walk.up, walk.fwd, groundUnder, camera.position, camera.quaternion, true, dt, terrainRevision, groundId);
+      updateVehicleDust(dt);
       return;
     }
     const g = groundUnder(walk.up, shared.uEx.value);
