@@ -1,0 +1,51 @@
+[
+  {
+    "id": "jezero",
+    "name": "Delta de Jezero",
+    "lat": 18.46,
+    "lon": 77.38,
+    "description": "Les chenaux du delta de Perseverance."
+  },
+  {
+    "id": "gale",
+    "name": "Dunes de Gale",
+    "lat": -4.69,
+    "lon": 137.35,
+    "description": "Les dunes au pied du mont Sharp, sur le parcours de Curiosity."
+  },
+  {
+    "id": "victoria",
+    "name": "Cratère Victoria",
+    "lat": -2.052,
+    "lon": -5.505,
+    "description": "Le bord découpé du cratère exploré par Opportunity."
+  },
+  {
+    "id": "candor",
+    "name": "Candor Chasma",
+    "lat": -6.342545,
+    "lon": -75.143051,
+    "description": "Des couches rocheuses au cœur de Valles Marineris."
+  },
+  {
+    "id": "gusev",
+    "name": "Collines Columbia",
+    "lat": -14.589,
+    "lon": 175.52,
+    "description": "Les collines que Spirit a parcourues dans le cratère Gusev."
+  },
+  {
+    "id": "nili",
+    "name": "Dunes de Nili Patera",
+    "lat": 8.811035,
+    "lon": 67.302246,
+    "description": "Un champ de dunes dans une caldeira de Syrtis Major."
+  },
+  {
+    "id": "olympus",
+    "name": "Sommet d’Olympus Mons",
+    "lat": 18.654785,
+    "lon": -133.659668,
+    "description": "Les dépressions du sommet du grand volcan martien."
+  }
+]

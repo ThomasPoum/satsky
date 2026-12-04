@@ -98,6 +98,13 @@ test('Menu : on passe des satellites à Mars et retour', async ({ page }) => {
   await expect(page.getByRole('link', { name: /Satellites/ })).toHaveAttribute('aria-current', 'page');
   await page.getByRole('link', { name: /Mars en 3D/ }).click();
   await expect(page).toHaveURL(/\/mars\/$/);
+  await page.getByRole('button', { name: 'Explorer', exact: true }).click();
+  await page.getByRole('button', { name: /Les plus beaux sites/ }).click();
+  await page.getByRole('button', { name: /Delta de Jezero/ }).click();
+  await expect(page.locator('#siteRelief')).toContainText('1,6 m');
+  await page.getByRole('button', { name: 'Se poser ici' }).click();
+  await expect(page.getByRole('radio', { name: /Transporteur/ })).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Menu' }).click();
   await expect(page.getByRole('link', { name: /Mars en 3D/ })).toHaveAttribute('aria-current', 'page');
   await page.keyboard.press('Escape');
@@ -119,6 +126,7 @@ test('Mars : repères gardés au rechargement, mesure de distance au clic', asyn
   const vp = page.viewportSize(), cx = vp.width / 2, cy = vp.height / 2;
 
   // Deux repères posés au toucher.
+  await page.getByRole('button', { name: 'Outils' }).click();
   await page.getByRole('button', { name: 'Repères' }).click();
   await expect(page.locator('#panel')).toBeHidden();
   await page.mouse.click(cx - 60, cy);
@@ -283,6 +291,7 @@ test('Mars : les repères enregistrés avant une mise à jour sont conservés et
   await page.goto('/mars/index.html');
   await page.waitForFunction(() => window.mars && window.mars.ready, null, { timeout: 60_000 });
   expect(await page.evaluate(() => window.mars.pins.map(({ name, lat, lon }) => ({ name, lat, lon })))).toEqual(saved);
+  await page.getByRole('button', { name: 'Outils' }).click();
   await page.getByRole('button', { name: 'Repères' }).click();
   await expect(page.locator('#pins li')).toHaveCount(3);
   // Vue sur Jezero : le repère y est dessiné à l'écran.
@@ -309,6 +318,7 @@ test('Mars : un repère modifié ne fait perdre ni changer aucun autre repère',
   await page.addInitScript(s => { if (!sessionStorage.getItem('seeded')) { localStorage.setItem('satsky.mars.pins', s); sessionStorage.setItem('seeded', '1'); } }, JSON.stringify(saved));
   await page.goto('/mars/index.html');
   await page.waitForFunction(() => window.mars && window.mars.ready, null, { timeout: 60_000 });
+  await page.getByRole('button', { name: 'Outils' }).click();
   await page.getByRole('button', { name: 'Repères' }).click();
   await expect(page.locator('#pins li')).toHaveCount(4);
   await page.locator('#pins li input').first().fill('Base Alpha renommée');

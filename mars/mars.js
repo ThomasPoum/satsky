@@ -358,6 +358,7 @@ const shared = {
   uSea: { value: -20 },        // niveau de la mer, en km par rapport au niveau zéro
   uWet: { value: 0 },          // humidité : lacs, fleuves, végétation
   uTime: { value: 0 },
+  uHD: { value: false }, tHD: { value: null },
   uKGain: { value: 1.6 },        // contraste du détail CTX (exposant sur le rapport de luminance)
 };
 
@@ -430,6 +431,9 @@ uniform vec4 uCx, uNx;        // échelle (xy) et décalage (zw) vers la tuile d
 uniform float uSmooth, uPix, uSea, uWet, uTime;
 uniform sampler2D tRiver, tLake;
 uniform vec4 uWx;
+uniform sampler2D tHD;
+uniform bool uHD;
+uniform float uEastHalf;
 varying float vH;
 varying vec2 vUv;
 varying vec3 vPos;
@@ -573,7 +577,13 @@ void main() {
   }
 
   vec4 a = atmosphere(uCam, -toCam / dist, dist, ${coarse ? 6 : 8});
-  gl_FragColor = vec4(display(col * a.a + a.rgb), 1.0);
+  vec3 pixel = display(col * a.a + a.rgb);
+  if (uHD) {
+    vec2 uv = uWx.zw + vUv * uWx.xy;
+    float covered = texture2D(tHD, vec2((uEastHalf + uv.x) * .5, uv.y)).r;
+    pixel = mix(pixel, vec3(.20,.93,.78), smoothstep(.01,.65,covered) * .78);
+  }
+  gl_FragColor = vec4(pixel, 1.0);
 }`;
 
 const edges = [[], [], [], []];   // indices des sommets de chaque bord
@@ -758,7 +768,7 @@ class Node {
       vertexShader: terrainVert, fragmentShader: terrainFrag,
       uniforms: {
         ...shared, tColor: { value: this.res[0].tex }, tNorm: { value: this.res[1].tex },
-        ...hemi[this.x >> this.l], uWx: { value: xf(0) },
+        ...hemi[this.x >> this.l], uEastHalf: { value: this.x >> this.l }, uWx: { value: xf(0) },
         tK: { value: blank }, tK0: { value: blank }, tI: { value: blank }, tI0: { value: blank },
         uIx: { value: xf(IMAX) }, uI0x: { value: xf(IREF) }, uI: { value: 0 },
         uKx: { value: xf(KMAX) }, uK0x: { value: xf(KREF) }, uK: { value: 0 },
@@ -1244,7 +1254,7 @@ function lookAround(dx, dy) {
   anchor(lD);
 }
 
-const sun = { lon: -52, ls: 70, speed: 300 };
+const sun = { lon: -52, ls: 70, speed: 1 };
 const vUp = new THREE.Vector3(), vFwd = new THREE.Vector3(), vT = new THREE.Vector3();
 const keys = new Set();
 
@@ -1281,10 +1291,11 @@ const vehicles = new Map();
 const vehicleChoice = $('vehicleChoice');
 const vehiclePref = 'satsky.mars.vehicle';
 try {
-  if (localStorage.getItem(vehiclePref) === 'heavy') vehicleChoice.querySelector('[value="heavy"]').checked = true;
+  const saved = localStorage.getItem(vehiclePref);
+  if (['light', 'heavy', 'foot'].includes(saved)) vehicleChoice.querySelector(`[value="${saved}"]`).checked = true;
 } catch { /* La conduite reste disponible sans stockage. */ }
 vehicleChoice.onchange = e => {
-  try { localStorage.setItem(vehiclePref,e.target.value); } catch { /* Choix gardé pour la visite. */ }
+  try { localStorage.setItem(vehiclePref, e.target.value); } catch { /* Choix gardé pour la visite. */ }
 };
 const groundId = v => (shownNode(latOf(v), lonOf(v))?.gridRevision ?? -1) + shared.uSea.value / 100;
 const groundUnder = (v, ex) => groundR(latOf(v), lonOf(v), ex);
@@ -1304,6 +1315,10 @@ function remaining(e, d0) {
 function setEx(v) { shared.uEx.value = v; sEx.value = v; syncPanel(); }
 /** Se poser au point (lat, lon). */
 function land(lat, lon, vehicle = false) {
+  closeMenus();
+  setCoverage(false);
+  destination = null;
+  refreshDestinations();
   rover?.stop();
   driving = !!vehicle;
   if (driving) {
@@ -1339,6 +1354,7 @@ function orbitAbove(ex, north = false) {
 /** Repartir : remonte en douceur vers la vue orbitale au-dessus du point, nord en haut, et rend l'exagération d'avant. */
 function leaveGround() {
   if (!walk.on || walk.trans?.kind === 'up') return;
+  closeMenus(); destination = null;
   driving = false; rover?.stop();
   orbitAbove(walk.prevEx, true);
   walk.trans = { kind: 'up', t: 0, from: camera.position.clone(), fromQ: camera.quaternion.clone(), fromEx: shared.uEx.value };
@@ -1347,6 +1363,7 @@ function leaveGround() {
 }
 /** Quitte le sol tout de suite (un vol commence). */
 function dropGround() {
+  closeMenus(); destination = null;
   driving = false; rover?.stop();
   orbitAbove(walk.prevEx);
   walk.on = false; walk.trans = null; walk.joy.set(0, 0); walk.dest = null;
@@ -1464,10 +1481,11 @@ function updateCamera(dt) {
   if (walk.on) groundCamera(dt);
   else {
     const follow = smooth(400, 3000, view.dist);
-    if (follow > 0 && spin) {
+    if (follow > 0 && spin && !view.snap?.atlas) {
       qTmp.setFromAxisAngle(AY, -spin * follow);
       view.q.premultiply(qTmp); view.qGoal.premultiply(qTmp);
     }
+    if (landingFlight && landingFlight.snap !== view.snap) landingFlight = null;
     flyByKeys(dt);
     // Vol vers un lieu : le pivot vise le sol d'arrivée, recalé à mesure que le relief s'affine. Les reliefs survolés
     // soulèvent la caméra en chemin (plus bas), sans la laisser perchée à l'arrivée. Tout geste y met fin.
@@ -1477,6 +1495,10 @@ function updateCamera(dt) {
       view.vel.multiplyScalar(Math.exp(-dt * 4));
     } else view.vel.set(0, 0);           // élan négligeable : arrêté net
     orbitCamera(dt);
+    if (landingFlight && view.dist < 2 && view.q.angleTo(view.qGoal) < .001) {
+      const { site, vehicle } = landingFlight;
+      landingFlight = null; land(site.lat, site.lon, vehicle);
+    }
   }
   finishCamera();
 }
@@ -1623,6 +1645,10 @@ function pointerEnd(e) {
   if (now - lastMoveT > 80) view.vel.set(0, 0);
   if (e.type === 'pointerup' && moved < 8 && !pointers.size && p.mode !== 'orbit') {
     const r = canvas.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (!tool && !walk.on && shared.uHD.value) {
+      const hit = groundAt(e.clientX, e.clientY);
+      if (hit) { openMenu('explore'); searchNear(hit); lastTap = 0; return; }
+    }
     if (tool) { toolTap(x, y, e.clientX, e.clientY); lastTap = 0; return; }
     const pin = pinAt(x, y);
     if (pin) { goPin(pin); lastTap = 0; return; }
@@ -1655,7 +1681,9 @@ canvas.addEventListener('wheel', e => {
 }, { passive: false });
 const FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'Space', 'PageUp', 'PageDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'ShiftLeft', 'ShiftRight']);
 addEventListener('keydown', e => {
-  if (e.key === 'Escape' && tool && !(e.target instanceof HTMLInputElement)) { setTool(null); return; }
+  if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement)) {
+    if (activeMenu) { const trigger = menuTrigger(); closeMenus(); trigger?.focus(); return; }
+  }
   if (e.target instanceof HTMLSelectElement || e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement && e.code === 'Space' || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.code === 'KeyV' && driving && !walk.trans) {
     if (!e.repeat) rover.toggleCruise();
@@ -1811,9 +1839,51 @@ $('bGlobe').addEventListener('click', () => { const [la, lo] = pivotNow(); view.
 $('bNorth').addEventListener('click', () => { const [la, lo] = pivotNow(); flyTo(la, lo, 0); if (view.onGround) view.tiltGoal = 0; });
 $('bLook').addEventListener('click', e => { view.look = !view.look; e.currentTarget.setAttribute('aria-pressed', view.look); });
 const panel = $('panel'), bPanel = $('bPanel');
-function setPanel(open) { panel.hidden = !open; bPanel.setAttribute('aria-expanded', open); }
-bPanel.addEventListener('click', () => { if (panel.hidden) setTool(null); setPanel(panel.hidden); });
-setPanel(innerWidth > 720);
+let activeMenu = null, landingSite = null;
+const menuButtons = { settings: bPanel, tools: $('bTools'), land: $('bLand'), explore: $('bExplorer'),
+  destination: $('bDestination'), camera: $('bCamera') };
+const menuTrigger = () => walk.on && ['tools','settings'].includes(activeMenu) ? $('bDestination') : menuButtons[activeMenu];
+function closeMenus() {
+  stopSearch();
+  activeMenu = null; landingSite = null; tool = null;
+  for (const id of ['panel', 'tools', 'atlas', 'cameraPanel']) $(id).hidden = true;
+  for (const b of Object.values(menuButtons)) b.setAttribute('aria-expanded', 'false');
+  for (const id of ['bPin', 'bRuler', 'bLand']) $(id).setAttribute('aria-pressed', 'false');
+  canvas.classList.remove('pick');
+  syncGround();
+}
+function openMenu(name) {
+  landingFlight = null;
+  closeMenus();
+  activeMenu = name;
+  menuButtons[name].setAttribute('aria-expanded', 'true');
+  if (name === 'settings') panel.hidden = false;
+  if (name === 'camera') $('cameraPanel').hidden = false;
+  if (name === 'land' || name === 'tools') {
+    tools.hidden = false;
+    const landing = name === 'land';
+    $('toolsTitle').textContent = landing ? 'Se poser' : 'Outils';
+    $('toolGroup').hidden = landing; $('viewTools').hidden = landing || walk.on;
+    $('vehicleChoice').hidden = !landing;
+    $('bDepart').hidden = $('meas').hidden = $('pinBox').hidden = true;
+    $('tHint').hidden = !landing;
+    if (landing) {
+      $('tHint').textContent = 'Choisissez comment explorer, puis touchez le point de départ sur Mars.';
+      tool = 'land'; canvas.classList.add('pick');
+      $('bLand').setAttribute('aria-pressed', 'true');
+    }
+  }
+  if (name === 'explore' || name === 'destination') showAtlas(name === 'explore' ? 'home' : 'destination');
+  syncGround();
+}
+for (const [name, button] of Object.entries(menuButtons)) {
+  button.onclick = () => { if (activeMenu === name) closeMenus(); else openMenu(name); };
+}
+$('groundTools').onclick = () => openMenu('tools');
+$('groundSettings').onclick = () => openMenu('settings');
+for (const b of document.querySelectorAll('[data-close]')) b.onclick = () => {
+  const trigger = menuTrigger(); closeMenus(); trigger?.focus();
+};
 
 /* ───────────── Repères et mesure de distance ─────────────
    Distances le long du grand cercle, sur la sphère de rayon moyen de Mars (au niveau zéro, sans le relief).
@@ -1847,37 +1917,39 @@ const savePins = () => {
 };
 const measure = [];                 // points de la mesure en cours : { lat, lon }
 let tool = null;                    // null, 'pin', 'ruler' ou 'land'
-const tools = $('tools'), bPin = $('bPin'), bRuler = $('bRuler'), bLand = $('bLand'), pinList = $('pins');
+const tools = $('tools'), bPin = $('bPin'), bRuler = $('bRuler'), pinList = $('pins');
 const HINTS = {
-  rover: 'Choisissez un véhicule, puis touchez son point de départ sur Mars. Flèches ou joystick pour conduire. Maj accélère, V garde la vitesse, Espace freine. Choisissez un repère dans Réglages pour vous guider. Vue extérieure : molette ou pincement pour zoomer.',
   pin: 'Touchez le sol pour poser un repère. Touchez un repère pour le renommer.',
-  ruler: 'Touchez des points sur le sol, ou des repères : la distance s’additionne de point en point, par le plus court chemin à la surface.',
+  ruler: 'Touchez deux points ou des repères pour mesurer la distance au sol.',
 };
-HINTS.land = 'Touchez le sol à l’endroit où vous voulez vous poser.';
 function setTool(t) {
+  if (!t) { closeMenus(); return; }
+  if (t === 'land' || t === 'rover') {
+    openMenu('land');
+    if (t === 'rover' && !selectedVehicle()) vehicleChoice.querySelector('[value="light"]').checked = true;
+    return;
+  }
+  openMenu('tools');
   tool = t;
-  bPin.setAttribute('aria-pressed', t === 'pin'); bRuler.setAttribute('aria-pressed', t === 'ruler'); bLand.setAttribute('aria-pressed', t === 'land');
-  $('bRover').setAttribute('aria-pressed', t === 'rover');
-  vehicleChoice.hidden = t !== 'rover';
-  tools.hidden = !t;
-  if (t) { setPanel(false); $('tHint').textContent = HINTS[t]; }
+  bPin.setAttribute('aria-pressed', t === 'pin'); bRuler.setAttribute('aria-pressed', t === 'ruler');
+  $('viewTools').hidden = true;
+  $('tHint').hidden = false; $('tHint').textContent = HINTS[t];
   $('meas').hidden = t !== 'ruler'; $('pinBox').hidden = t !== 'pin';
-  canvas.classList.toggle('pick', !!t);
-  syncMeasure(); syncGround();
+  canvas.classList.add('pick'); syncMeasure(); syncGround();
 }
-bPin.addEventListener('click', () => setTool(tool === 'pin' ? null : 'pin'));
-bRuler.addEventListener('click', () => setTool(tool === 'ruler' ? null : 'ruler'));
-$('bRover').addEventListener('click', () => setTool(tool === 'rover' ? null : 'rover'));
-bLand.addEventListener('click', () => setTool(tool === 'land' ? null : 'land'));
+bPin.onclick = () => tool === 'pin' ? openMenu('tools') : setTool('pin');
+bRuler.onclick = () => tool === 'ruler' ? openMenu('tools') : setTool('ruler');
 
 // Au sol : « Repartir », le joystick (écrans tactiles), et le curseur du relief grisé (il est à ×1 jusqu'au départ).
 const groundBar = $('groundBar'), joy = $('joy'), knob = joy.firstElementChild;
 function syncGround() {
   groundBar.hidden = !walk.on || walk.trans?.kind === 'up';
-  joy.hidden = !coarse || !walk.on || !!walk.trans || !!tool;     // un outil ouvert occupe le bas de l'écran
+  $('dock').hidden = walk.on;
+  $('bDestination').hidden = !!walk.trans;
+  joy.hidden = !coarse || !walk.on || !!walk.trans || !!activeMenu;     // un outil ouvert occupe le bas de l'écran
   const ready = driving && !walk.trans;
-  $('roverSettings').hidden = $('bCruise').hidden = !ready;
-  if (!ready) $('guideLabel').hidden = $('guide').hidden = true;
+  $('bCamera').hidden = $('bCruise').hidden = !ready;
+  if (!walk.on || walk.trans) $('guideLabel').hidden = $('guide').hidden = true;
   $('hSpeed').hidden = $('hSpeedLabel').hidden = !driving || !!walk.trans;
   $('bRoverView').hidden = !driving || !!walk.trans;
   joy.setAttribute('aria-label', driving ? 'Conduire' : 'Marcher');
@@ -1888,14 +1960,15 @@ function syncGround() {
 let destination = null;
 const destinationList = $('roverDestination'), navDir = new THREE.Vector3(), navRight = new THREE.Vector3();
 function refreshDestinations() {
-  if (!pins.includes(destination)) destination = null;
+  if (destination && !destination.hd && !pins.includes(destination)) destination = null;
   destinationList.replaceChildren(new Option(pins.length ? 'Aucun' : 'Aucun repère enregistré',''),
     ...pins.map((p,i) => new Option(p.name,String(i))));
-  destinationList.value = destination ? String(pins.indexOf(destination)) : '';
+  destinationList.value = pins.includes(destination) ? String(pins.indexOf(destination)) : '';
+  $('bEndGuide').hidden = !destination;
 }
 destinationList.onchange = () => {
   destination = destinationList.value === '' ? null : pins[Number(destinationList.value)];
-  setPanel(false); canvas.focus();
+  closeMenus(); canvas.focus();
 };
 $('stableHorizon').onchange = e => { if (rover) rover.stableHorizon=e.target.checked; };
 $('bCruise').onclick = () => { rover.toggleCruise(); canvas.focus(); };
@@ -1913,10 +1986,147 @@ function updateGuidance() {
 pinList.addEventListener('change',refreshDestinations);
 function switchRoverView() {
   rover.toggle();
+  if (activeMenu === 'camera') closeMenus();
   syncGround(); canvas.focus();
 }
 $('bRoverView').addEventListener('click', switchRoverView);
 $('bUp').addEventListener('click', leaveGround);
+/* Explorer : seules les actions de l'utilisateur chargent l'index ou interrogent les photos. */
+let catalogPromise, searchController, atlasPage, cardFrom, selectedSite, landingFlight;
+let coverageTexture;
+function selectedVehicle() {
+  const v = vehicleChoice.querySelector(':checked').value;
+  return v === 'foot' ? false : v;
+}
+function stopSearch() {
+  const previous = searchController; searchController = null; previous?.abort();
+}
+function atlasStatus(text) {
+  $('atlasStatus').textContent = text; $('atlasStatus').hidden = !text;
+}
+function showAtlas(page) {
+  stopSearch(); atlasStatus(''); atlasPage = page;
+  $('atlas').hidden = false;
+  $('atlasTitle').textContent = ({ home: 'Explorer', places: 'Les plus beaux sites', destination: 'Destination',
+    card: walk.on ? 'Destination' : 'Site HD' })[page];
+  for (const [viewName, id] of Object.entries({ home: 'atlasHome', places: 'atlasPlaces', card: 'atlasCard', destination: 'destinationBody' }))
+    $(id).hidden = viewName !== page;
+  if (page === 'destination') refreshDestinations();
+}
+function catalog() {
+  catalogPromise ??= fetch('data/atlas/sites.json').then(r => {
+    if (!r.ok) throw Error('Catalogue indisponible');
+    return r.json();
+  }).catch(err => { catalogPromise = null; throw err; });
+  return catalogPromise;
+}
+async function browseSites() {
+  showAtlas('places'); atlasStatus('Chargement des sites…');
+  try {
+    const sites = await catalog();
+    if (activeMenu !== 'explore' || atlasPage !== 'places') return;
+    $('atlasSites').replaceChildren(...sites.map(site => {
+      const button = document.createElement('button'), img = document.createElement('img');
+      const name = document.createElement('span'), small = document.createElement('small');
+      button.className = 'place'; img.src = 'data/atlas/' + site.id + '.webp'; img.alt = '';
+      small.textContent = site.id === 'jezero' ? 'Photo et relief détaillés' : 'Photo HiRISE';
+      name.append(site.name, small); button.append(img, name);
+      button.onclick = () => showSite(site, 'places'); return button;
+    }));
+    atlasStatus('');
+  } catch {
+    if (activeMenu === 'explore' && atlasPage === 'places') atlasStatus('Le catalogue est indisponible. Revenez dans Explorer pour réessayer.');
+  }
+}
+function showSite(site, from) {
+  showAtlas('card'); selectedSite = site; cardFrom = from;
+  if (!walk.on) flyToSite(site, Math.min(view.distGoal, 160));
+  $('siteName').textContent = site.name; $('siteDesc').textContent = site.description;
+  $('sitePos').textContent = fmtPosFine(site.lat, site.lon);
+  const localTerrain = ISLES.find(i => site.lon > i.lonW && site.lon < i.lonE && site.lat > i.latS && site.lat < i.latN);
+  $('siteRelief').textContent = localTerrain ? 'Jezero · jusqu’à 1,6 m par point selon le lieu' : 'Carte globale · 200 m par point';
+  const img = $('atlasPhoto'); img.hidden = false; img.onerror = () => { img.hidden = true; };
+  img.src = site.id ? 'data/atlas/' + site.id + '.webp' : site.image;
+  $('bFlySite').hidden = $('bLandSite').hidden = walk.on;
+  $('bGuideSite').hidden = !walk.on;
+}
+const fmtPosFine = (lat, lon) => [ [lat,'N','S'], [lon,'E','O'] ].map(([v,p,n]) =>
+  Math.abs(v).toLocaleString('fr-FR',{minimumFractionDigits:3, maximumFractionDigits:3}) + '° ' + (v >= 0 ? p : n)).join(', ');
+async function searchNear(origin) {
+  const page = walk.on ? 'destination' : 'home';
+  showAtlas(page);
+  const controller = new AbortController(); searchController = controller;
+  const timer = setTimeout(() => {
+    controller.abort();
+    if (searchController === controller) atlasStatus('Le service photo tarde à répondre. Réessayez « HD la plus proche ».');
+  }, 14000);
+  atlasStatus('Recherche d’une bande HiRISE et vérification de la photo…');
+  try {
+    const { nearestHD, previewAt } = await import('./atlas.js');
+    const point = await nearestHD(origin, controller.signal);
+    if (searchController !== controller || controller.signal.aborted) return;
+    const km = gcKm(origin.lat, origin.lon, point.lat, point.lon);
+    const distance = km < 1 ? Math.round(km * 1000) + ' m' : fmtKm(km);
+    showSite({ ...point, name: point.here ? 'Déjà en zone HD' : 'Zone HiRISE proche',
+      description: point.here ? 'Le point choisi est couvert par une photo HiRISE.' : 'Photo vérifiée à ' + distance + ' du point de départ.',
+      image: previewAt(point.lat, point.lon) }, page);
+  } catch {
+    if (controller === searchController) atlasStatus('Impossible de confirmer la photo. Réessayez « HD la plus proche ».');
+  } finally { clearTimeout(timer); if (controller === searchController) searchController = null; }
+}
+async function setCoverage(on) {
+  $('coverageToggle').checked = on;
+  shared.uHD.value = false; $('coverageKey').hidden = $('coverageTip').hidden = true;
+  if (!on) return;
+  try {
+    coverageTexture ??= loadBitmap('data/atlas/coverage.png').then(bmp => {
+      const tex = new THREE.Texture(bmp); tex.flipY = false; tex.needsUpdate = true;
+      tex.onUpdate = () => { bmp.close(); tex.onUpdate = null; };
+      return tex;
+    }).catch(err => { coverageTexture = null; throw err; });
+    const tex = await coverageTexture;
+    if (!$('coverageToggle').checked || walk.on) return;
+    shared.tHD.value = tex; shared.uHD.value = true;
+    $('coverageKey').hidden = $('coverageTip').hidden = false;
+  } catch {
+    if ($('coverageToggle').checked) { $('coverageToggle').checked = false; atlasStatus('Carte indisponible. Réessayez pour afficher les zones HD.'); }
+  }
+}
+$('coverageToggle').onchange = e => setCoverage(e.target.checked);
+$('bBrowse').onclick = browseSites;
+for (const b of document.querySelectorAll('[data-near]')) b.onclick = () =>
+  searchNear(walk.on ? { lat: latOf(walk.up), lon: lonOf(walk.up) } : { lat: view.lat, lon: view.lon });
+for (const b of document.querySelectorAll('[data-back]')) b.onclick = () => {
+  if (atlasPage === 'card' && cardFrom === 'places') browseSites();
+  else showAtlas(walk.on ? 'destination' : 'home');
+};
+function flyToSite(site, distance) {
+  flyTo(site.lat, site.lon, distance);
+  view.snap.atlas = true;
+}
+$('bFlySite').onclick = () => {
+  const site = selectedSite; closeMenus(); setCoverage(false);
+  flyToSite(site, .6); canvas.focus();
+};
+$('bLandSite').onclick = () => {
+  openMenu('land'); landingSite = selectedSite;
+  tool = null; canvas.classList.remove('pick'); $('bDepart').hidden = false;
+  $('tHint').textContent = 'Départ · ' + landingSite.name;
+};
+$('bDepart').onclick = () => {
+  if (!landingSite) return;
+  const site = landingSite, vehicle = selectedVehicle();
+  closeMenus(); setCoverage(false); flyToSite(site, .6);
+  landingFlight = { site, vehicle, snap: view.snap }; canvas.focus();
+};
+$('bGuideSite').onclick = () => {
+  destination = { ...selectedSite, name: 'Zone HD', hd: true };
+  closeMenus(); updateGuidance(); canvas.focus();
+};
+$('bEndGuide').onclick = () => {
+  destination = null; refreshDestinations(); closeMenus(); updateGuidance(); canvas.focus();
+};
+
 let joyId = null;
 function joyMove(e) {
   const r = joy.getBoundingClientRect(), rad = r.width / 2;
@@ -1984,7 +2194,7 @@ function toolTap(x, y, cx, cy) {
     if (g) addPin(g.lat, g.lon);
   } else if (tool === 'land' || tool === 'rover') {
     const g = groundAt(cx, cy);
-    if (g) { const vehicle = tool === 'rover' && vehicleChoice.querySelector(':checked').value; setTool(null); land(g.lat, g.lon, vehicle); }
+    if (g) land(g.lat, g.lon, selectedVehicle());
   } else {
     const g = pin ? { lat: pin.lat, lon: pin.lon } : groundAt(cx, cy);
     if (g) { measure.push(g); syncMeasure(); }
@@ -2030,7 +2240,8 @@ const sp = [0, 0];
 function drawOverlay(w, h) {
   const dpr = renderer.getPixelRatio();
   if (ov.width !== Math.round(w * dpr) || ov.height !== Math.round(h * dpr)) { ov.width = Math.round(w * dpr); ov.height = Math.round(h * dpr); }
-  if (!pins.length && !measure.length) {
+  const site = activeMenu === 'explore' && atlasPage === 'card' ? selectedSite : null;
+  if (!pins.length && !measure.length && !site) {
     if (ovDirty) { octx.clearRect(0, 0, ov.width, ov.height); ovDirty = false; }
     for (const p of pins) p.on = false;
     return;
@@ -2042,6 +2253,12 @@ function drawOverlay(w, h) {
   c.lineJoin = c.lineCap = 'round';
   c.font = '600 12px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
   c.textBaseline = 'middle';
+  if (site && project(site.lat, site.lon, w, h, sp)) {
+    c.beginPath(); c.arc(sp[0], sp[1], 7, 0, 2 * Math.PI);
+    c.strokeStyle = '#091219'; c.lineWidth = 4; c.stroke();
+    c.strokeStyle = '#82f5de'; c.lineWidth = 2; c.stroke();
+    tag(c, site.name, sp[0] + 12, sp[1] - 14, '#82f5de');
+  }
   // Tracé de la mesure : chaque tronçon suit le grand cercle, échantillonné assez finement pour épouser le relief vu de près.
   if (measure.length) {
     const step = clamp(camAgl * 0.08, 0.5, 40), path = [];
@@ -2089,11 +2306,11 @@ let hudT = 0;
 function updateHud(now) {
   if (now - hudT < 150) return;
   hudT = now;
+  if (walk.on && !walk.trans) updateGuidance();
   if (driving && !walk.trans) {
     $('hSpeed').textContent = Math.round(Math.abs(rover.speed)*3.6) + ' km/h';
     $('bCruise').setAttribute('aria-pressed',!!rover.cruise);
     $('bCruise').disabled = !rover.cruise && rover.speed < .3;
-    updateGuidance();
   }
   $('hAlt').textContent = fmtKm(camDist - R);
   $('hAgl').textContent = Math.abs(camAgl) < 1 ? (Math.abs(camAgl) < 0.01 ? nf1 : nf).format(camAgl * 1000) + ' m' : fmtKm(camAgl);
