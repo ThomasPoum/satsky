@@ -51,11 +51,12 @@ test('Mars : se déplacer garde l’altitude, terraformation, clic sur un nom', 
   await page.evaluate(() => { const m = window.mars; m.sun.speed = 0; document.getElementById('panel').hidden = true; m.flyTo(-8.6, -70, 30, false, Math.PI); m.view.rate = 60; });
   await page.waitForFunction(() => Math.abs(window.mars.view.dist - 30) < 0.01, null, { timeout: 60_000 });
   const pose = () => page.evaluate(() => ({ alt: window.mars.alt, agl: window.mars.agl, lat: window.mars.view.lat }));
-  // À l'arrivée, le pivot se recale encore sur le relief fin qui se charge : on attend que l'altitude ne bouge plus.
-  let last = NaN;
-  await expect.poll(async () => { const d = Math.abs((await pose()).alt - last); last = (await pose()).alt; return d; }, { intervals: [300], timeout: 30_000 }).toBeLessThan(1e-4);
+  // À l'arrivée, le pivot se recale encore sur le relief qui se charge, et tout geste arrête ce recalage là où il en
+  // est. L'altitude de départ se lit donc après l'appui, avant l'image suivante. Sans carte graphique, une image dure
+  // plus de 0,3 s : attendre « que l'altitude ne bouge plus » relisait la même image et croyait l'arrivée finie.
+  await page.mouse.move(200, 250); await page.mouse.down();
   const a = await pose();
-  await page.mouse.move(200, 250); await page.mouse.down(); await page.mouse.move(200, 600, { steps: 8 }); await page.mouse.up();
+  await page.mouse.move(200, 600, { steps: 8 }); await page.mouse.up();
   await expect.poll(async () => (await pose()).lat, { timeout: 30_000 }).toBeLessThan(a.lat - 0.3);
   const b = await pose();
   expect(Math.abs(b.alt - a.alt)).toBeLessThan(0.001);        // même altitude au-dessus du niveau zéro
