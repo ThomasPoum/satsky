@@ -12,7 +12,7 @@ Pyramide : niveau L = 2^(L+1) x 2^L tuiles, chacune de 180/2^L degrés.
   c/L/x_y.webp  couleur, niveaux 0-3, 512 px utiles + marge de 4 px
   n/L/x_y.webp  pentes pour l'éclairage, niveaux 0-4, deux panneaux gris côte à côte
                 (pente est, pente nord), 360 px utiles + marge de 4 px chacun
-  h/low.png     altitudes exactes du globe entier, 4 points/degré (1441 x 721 nœuds) :
+  h/low.webp    altitudes exactes du globe entier, 4 points/degré (1441 x 721 nœuds) :
                 (mètres + 10000) sur 16 bits, octet fort dans le rouge, octet faible dans le vert
   h/x_y.webp    altitudes des cases de niveau 3 à la résolution native (720 px + marge de 1 px),
                 en gris 8 bits étalé entre le minimum et le maximum de la case
@@ -68,7 +68,7 @@ def save_heights(nodes, path):
     rgb = np.zeros(v.shape + (3,), np.uint8)
     rgb[..., 0] = v >> 8
     rgb[..., 1] = v & 255
-    Image.fromarray(rgb).save(path, 'PNG', optimize=True)
+    Image.fromarray(rgb).save(path, 'WEBP', lossless=True, quality=100, method=6)
 
 
 def nodes_from_cells(a):
@@ -105,7 +105,7 @@ def main():
     with open('%s/h/index.json' % out, 'w') as f:
         json.dump(ranges, f, separators=(',', ':'))
     low = nodes_from_cells(box2(box2(h)))  # 721 x 1441
-    save_heights(low, '%s/h/low.png' % out)
+    save_heights(low, '%s/h/low.webp' % out)
     print('altitudes écrites')
 
     # Relief : du niveau le plus fin au plus grossier, en moyennant les altitudes.
