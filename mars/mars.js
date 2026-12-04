@@ -1499,7 +1499,8 @@ function walkLook(dx, dy) {
   if (!walk.on || walk.trans) return;
   if (driving) {
     rover.yaw -= dx;
-    rover.pitch = clamp(rover.pitch - dy, -0.25, 0.85);
+    // Pour regarder vers le bas en vue extérieure, la caméra monte derrière le rover.
+    rover.pitch = clamp(rover.pitch + (rover.cockpit ? -dy : dy), -0.25, 0.85);
     return;
   }
   if (walk.dest) walk.dest.steer = false;          // on regarde ailleurs en chemin : le cap n'est plus ramené vers le but
@@ -1736,7 +1737,7 @@ canvas.addEventListener('pointermove', e => {
   const dx = e.clientX - p.x, dy = e.clientY - p.y;
   p.x = e.clientX; p.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
   if (walk.on) {
-    if (pointers.size === 1) walkLook(-dx / cssFocal(), -dy / cssFocal());
+    if (pointers.size === 1) walkLook(dx / cssFocal(), dy / cssFocal());
     else if (pointers.size === 2 && driving && !rover.cockpit && !walk.trans) {
       const [a,b] = pointers.values(), d = Math.max(1, Math.hypot(a.x-b.x,a.y-b.y));
       if (pinch) rover.zoom(pinch.d/d);
@@ -1746,7 +1747,7 @@ canvas.addEventListener('pointermove', e => {
   }
   if (pointers.size === 1) {
     if (p.mode === 'orbit') orbit(dx * 0.005, -dy * 0.005);
-    else if (p.mode === 'look') lookAround(-dx / cssFocal(), -dy / cssFocal());
+    else if (p.mode === 'look') lookAround(dx / cssFocal(), dy / cssFocal());
     else dragPan(dx, dy, performance.now());
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
