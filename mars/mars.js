@@ -3,7 +3,7 @@
 import * as THREE from './three.module.min.js';
 
 import { createRover } from './rover.js';
-import { createJet } from './jet.js';
+import { createJet, readJetMouse } from './jet.js';
 import { createVehicleDust } from './vehicle-dust.js';
 
 const R = 3389.5, DEG = Math.PI / 180;
@@ -1290,6 +1290,8 @@ const walk = {
 const wP = new THREE.Vector3(), wL = new THREE.Vector3(), wR = new THREE.Vector3(), wU = new THREE.Vector3(), wQ = new THREE.Quaternion();
 let activeVehicle, driving = false;
 const flyingJet = () => driving && activeVehicle.kind === 'jet';
+const mouseFlight = new THREE.Vector2();
+const mouseCanFly = () => flyingJet() && !walk.trans && !activeMenu;
 const vehicles = new Map();
 const vehicleChoice = $('vehicleChoice');
 const vehiclePref = 'satsky.mars.vehicle';
@@ -1419,7 +1421,8 @@ function walkByInput(dt) {
     const steer = clamp(r, -1, 1), boost = keys.has('ShiftLeft') || keys.has('ShiftRight');
     if (flyingJet()) {
       const climb = Number(keys.has('KeyR') || keys.has('PageUp')) - Number(keys.has('KeyF') || keys.has('PageDown'));
-      activeVehicle.fly(dt, walk.up, walk.fwd, groundUnder, clamp(f, -1, 1), steer, climb, boost, keys.has('Space'));
+      activeVehicle.fly(dt, walk.up, walk.fwd, groundUnder, clamp(f, -1, 1), steer || mouseFlight.x,
+        climb || mouseFlight.y, boost, keys.has('Space'));
     } else activeVehicle.drive(dt, walk.up, walk.fwd, walk.eye, f, steer, boost, keys.has('Space'));
     return;
   }
@@ -1633,6 +1636,7 @@ function goTo(cx, cy) {
 }
 canvas.addEventListener('pointerdown', e => {
   view.snap = null;
+  mouseFlight.set(0,0);
   canvas.setPointerCapture(e.pointerId);
   const mode = e.button === 2 || e.button === 1 || e.ctrlKey ? 'orbit' : e.shiftKey || view.look ? 'look' : 'pan';
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mode });
@@ -1643,11 +1647,20 @@ canvas.addEventListener('pointerdown', e => {
 });
 canvas.addEventListener('pointermove', e => {
   const p = pointers.get(e.pointerId);
+  if (mouseCanFly() && e.pointerType === 'mouse' && !(e.buttons & 6) && !e.ctrlKey) {
+    readJetMouse(e,canvas.getBoundingClientRect(),mouseFlight);
+    activeVehicle.centerView = true;
+    if (p) { moved += Math.abs(e.clientX-p.x) + Math.abs(e.clientY-p.y); p.x=e.clientX; p.y=e.clientY; }
+    return;
+  }
   if (!p) return;
   const dx = e.clientX - p.x, dy = e.clientY - p.y;
   p.x = e.clientX; p.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
   if (walk.on) {
-    if (pointers.size === 1) walkLook(-dx / cssFocal(), -dy / cssFocal());
+    if (pointers.size === 1) {
+      if (flyingJet()) activeVehicle.centerView = false;
+      walkLook(-dx / cssFocal(), -dy / cssFocal());
+    }
     else if (pointers.size === 2 && driving && !activeVehicle.cockpit && !walk.trans) {
       const [a,b] = pointers.values(), d = Math.max(1, Math.hypot(a.x-b.x,a.y-b.y));
       if (pinch) activeVehicle.zoom(pinch.d/d);
@@ -1697,7 +1710,8 @@ function pointerEnd(e) {
   }
 }
 canvas.addEventListener('pointerup', pointerEnd);
-canvas.addEventListener('pointercancel', pointerEnd);
+canvas.addEventListener('pointercancel', e => { mouseFlight.set(0,0); pointerEnd(e); });
+canvas.addEventListener('pointerleave', () => mouseFlight.set(0,0));
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('dblclick', e => { if (!tool && !walk.on) goTo(e.clientX, e.clientY); });
 canvas.addEventListener('wheel', e => {
@@ -1705,6 +1719,13 @@ canvas.addEventListener('wheel', e => {
   e.preventDefault();
   const d = e.deltaY * (e.deltaMode === 1 ? 16 : 1) * (e.ctrlKey ? 4 : 1);
   if (walk.on) {
+    if (flyingJet()) {
+      if (!mouseCanFly()) return;
+      if (e.ctrlKey) {
+        if (!activeVehicle.cockpit) activeVehicle.zoom(Math.exp(clamp(d,-300,300)*.0016));
+      } else activeVehicle.setSpeed(activeVehicle.targetKmh-clamp(d,-240,240)*.25);
+      return;
+    }
     if (driving && !activeVehicle.cockpit && !walk.trans) activeVehicle.zoom(Math.exp(clamp(d,-300,300)*0.0016));
     return;
   }
@@ -1738,7 +1759,12 @@ addEventListener('keydown', e => {
   else if (e.key === '-') { view.distGoal = Math.min(MAX_DIST, view.distGoal * 1.25); userMoved(); }
 });
 addEventListener('keyup', e => keys.delete(e.code));
-addEventListener('blur', () => { keys.clear(); if (driving && !flyingJet()) activeVehicle.cruise=0; });
+function releaseControls() {
+  keys.clear(); mouseFlight.set(0,0);
+  if (driving && !flyingJet()) activeVehicle.cruise=0;
+}
+addEventListener('blur', releaseControls);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseControls(); });
 
 /* ───────────── Noms de lieux ───────────── */
 
@@ -1985,6 +2011,9 @@ function syncGround() {
   joy.hidden = !coarse || !walk.on || !!walk.trans || !!activeMenu;     // un outil ouvert occupe le bas de l'écran
   const ready = driving && !walk.trans;
   const airborne = ready && flyingJet();
+  mouseFlight.set(0,0);
+  canvas.classList.toggle('pilot', airborne && !activeMenu);
+  $('flightCenter').hidden = !airborne || !!activeMenu || coarse;
   $('bCamera').hidden = !ready;
   $('bCruise').hidden = !ready || airborne;
   $('bFlight').hidden = $('flightCameraHelp').hidden = !airborne;
@@ -2004,7 +2033,7 @@ function syncFlightControls() {
   $('flightSpeedOut').textContent = Math.round(activeVehicle.targetKmh) + ' km/h';
 }
 $('flightHeight').oninput = e => { if (flyingJet()) { activeVehicle.targetHeight = +e.target.value; syncFlightControls(); } };
-$('flightSpeed').oninput = e => { if (flyingJet()) { activeVehicle.targetKmh = +e.target.value; syncFlightControls(); } };
+$('flightSpeed').oninput = e => { if (flyingJet()) { activeVehicle.setSpeed(+e.target.value); syncFlightControls(); } };
 let destination = null;
 const destinationList = $('roverDestination'), navDir = new THREE.Vector3(), navRight = new THREE.Vector3();
 function refreshDestinations() {

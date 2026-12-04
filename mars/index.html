@@ -24,6 +24,8 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1
 #cv{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none}
 #cv.pick{cursor:crosshair}
 #cv.drag{cursor:grabbing}
+#cv.pilot{cursor:crosshair}
+#flightCenter{position:fixed;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);border:1px solid #fff9;border-radius:50%;box-shadow:0 0 2px #332821;pointer-events:none}
 #ov{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
 #labels{position:fixed;inset:0;overflow:hidden;pointer-events:none}
 .lb{position:absolute;left:0;top:0;padding:6px 8px;font-size:12px;letter-spacing:.02em;color:var(--ice);white-space:nowrap;pointer-events:none;
@@ -112,6 +114,7 @@ input[type=range]:disabled{opacity:.4}
 <canvas id="cv" tabindex="0" aria-label="Mars en 3D. Glisser pour tourner, molette ou pincement pour zoomer."></canvas>
 <canvas id="ov" aria-hidden="true"></canvas>
 <div id="labels"></div>
+<div id="flightCenter" hidden aria-hidden="true"></div>
 
 <div id="top"><h1>Mars</h1></div>
 
@@ -152,16 +155,17 @@ input[type=range]:disabled{opacity:.4}
   </section>
   <section id="flightPanel" class="sheet" hidden aria-labelledby="flightTitle">
     <div class="sheetHead"><h2 id="flightTitle">Piloter Alizé</h2><button class="close" aria-label="Fermer" data-close>×</button></div>
-    <label for="flightHeight">Hauteur de survol <output id="flightHeightOut" for="flightHeight">150 m</output></label>
-    <input id="flightHeight" type="range" min="60" max="650" step="10" value="150">
+    <label for="flightHeight">Hauteur de survol <output id="flightHeightOut" for="flightHeight">100 m</output></label>
+    <input id="flightHeight" type="range" min="60" max="650" step="10" value="100">
     <label for="flightSpeed">Vitesse de croisière <output id="flightSpeedOut" for="flightSpeed">330 km/h</output></label>
     <input id="flightSpeed" type="range" min="120" max="600" step="10" value="330">
-    <p>Le jet suit le relief. Gauche et droite pour virer, haut et bas pour régler la vitesse. R monte, F descend. Maintenez Maj pour accélérer ou Espace pour ralentir.</p>
+    <p>Déplacez la souris à gauche ou à droite pour virer, en haut pour monter, en bas pour descendre. Ramenez-la au centre pour garder le cap et la hauteur au-dessus du relief. La molette règle la vitesse.</p>
+    <p>Avec les flèches ou le joystick, gauche et droite font virer, haut et bas règlent la vitesse. R monte, F descend. Maintenez Maj pour accélérer ou Espace pour ralentir.</p>
   </section>
   <div id="cameraPanel" class="sheet" hidden>
     <div class="sheetHead"><h2>Caméra</h2><button class="close" aria-label="Fermer" data-close>×</button></div>
     <button class="b" id="bRoverView" title="Changer de vue (C)">Vue cockpit</button>
-    <p id="flightCameraHelp" hidden>Glissez pour regarder autour de vous. En vue extérieure, utilisez la molette ou pincez pour zoomer. C change de vue.</p>
+    <p id="flightCameraHelp" hidden>Gardez le bouton droit enfoncé et glissez pour regarder autour du jet. En vue extérieure, Ctrl + molette règle le zoom. Sur écran tactile, glissez pour regarder et pincez pour zoomer. C change de vue.</p>
     <label><input id="stableHorizon" type="checkbox"> Horizon stable en cockpit</label>
     <p id="driveHelp">Flèches ou joystick pour conduire. Maj accélère, V garde la vitesse et Espace freine. En vue extérieure, utilisez la molette ou pincez pour zoomer.</p>
   </div>
@@ -201,7 +205,7 @@ input[type=range]:disabled{opacity:.4}
       <label><input type="radio" name="vehicle" value="foot" checked> À pied</label>
       <label><input type="radio" name="vehicle" value="light"> Rover léger <small>6 roues · 144 km/h</small></label>
       <label><input type="radio" name="vehicle" value="heavy"> Transporteur <small>8 roues · 250 km/h</small></label>
-      <label><input type="radio" name="vehicle" value="jet"> Jet Alizé <small>Survol du relief</small></label>
+      <label><input type="radio" name="vehicle" value="jet"> Jet Alizé <small>100 m du sol · 120 à 600 km/h</small></label>
     </fieldset>
     <p id="tHint"></p>
     <button class="b primary" id="bDepart" hidden>Partir de ce site</button>
@@ -244,6 +248,6 @@ input[type=range]:disabled{opacity:.4}
 <div id="load"><p id="loadMsg">Mars arrive…</p><div id="bar"><i></i></div></div>
 
 <script src="../menu.js?v=6" data-page="mars" data-root="../"></script>
-<script type="module" src="mars.js?v=18"></script>
+<script type="module" src="mars.js?v=19"></script>
 </body>
 </html>

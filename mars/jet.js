@@ -1,10 +1,20 @@
 // Alizé, avion d'exploration fictif. La maquette est en mètres, la planète en kilomètres.
 import * as THREE from './three.module.min.js';
+import { createExhaust } from './jet-exhaust.js';
 
 const clamp = THREE.MathUtils.clamp;
-const rad = Math.PI / 180;
-const white = 0xe7e1d1, orange = 0xe37738, teal = 0x25646a, metal = 0x687579, dark = 0x25343c;
-const glass = 0x497888;
+const cruiseKmh = 330, maxKmh = 600, cruiseHeight = 100;
+const white = 0xd9d3c4, red = 0xa82d26, metal = 0x69625b, dark = 0x2a292c;
+const nozzle = new THREE.Vector3(0,1.39,5.62);
+
+function stickAxis(pixels, halfSize) {
+  // Le cercle central laisse le pilote relâcher le virage ou garder sa hauteur.
+  return Math.sign(pixels) * clamp((Math.abs(pixels)-12)/Math.max(1,halfSize*.78-12),0,1);
+}
+export function readJetMouse(event, rect, stick) {
+  return stick.set(stickAxis(event.clientX-rect.left-rect.width/2,rect.width/2),
+    stickAxis(rect.top+rect.height/2-event.clientY,rect.height/2));
+}
 
 // Assemble les pièces fixes en un seul maillage coloré par vue.
 function modelBuilder() {
@@ -28,6 +38,11 @@ function modelBuilder() {
     geo.setAttribute('position', new THREE.Float32BufferAttribute([...a, ...b, ...c, ...a, ...c, ...d], 3));
     geo.computeVertexNormals(); add(geo, paint);
   }
+  function triangle(a, b, c, paint) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([...a, ...b, ...c], 3));
+    geo.computeVertexNormals(); add(geo, paint);
+  }
   function box(at, size, paint, rotation) {
     add(new THREE.BoxGeometry(...size), paint, at, rotation);
   }
@@ -38,93 +53,202 @@ function modelBuilder() {
     geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
     add(geo, paint, start.lerp(end, .5).toArray());
   }
-  function mesh() {
+  function mesh(options = {}, luminous = false) {
     const geo = new THREE.BufferGeometry();
     for (const [name, values] of [['position', pos], ['normal', normals], ['color', colors]])
       geo.setAttribute(name, new THREE.Float32BufferAttribute(values, 3));
-    return new THREE.Mesh(geo, new THREE.MeshLambertMaterial({vertexColors: true, side: THREE.DoubleSide}));
+    if (options.map) {
+      const uv = [];
+      for (let i=0; i<pos.length; i+=3) {
+        const x=Math.abs(normals[i]), y=Math.abs(normals[i+1]), z=Math.abs(normals[i+2]);
+        uv.push(pos[i+(x>y && x>z ? 1 : 0)]/3.2, pos[i+(z>x && z>y ? 1 : 2)]/3.2);
+      }
+      geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+    }
+    const Material = luminous ? THREE.MeshBasicMaterial : THREE.MeshPhongMaterial;
+    return new THREE.Mesh(geo, new Material({vertexColors:true, side:THREE.DoubleSide, ...options}));
   }
-  return { add, skin, box, beam, mesh };
+  return { add, skin, triangle, box, beam, mesh };
+}
+
+// Les joints et les rivets se répètent sur les tôles, à l'échelle de la maquette.
+function panelTexture() {
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 256;
+  const c = tile.getContext('2d');
+  c.fillStyle = '#fff';
+  c.fillRect(0, 0, 256, 256);
+  for (const [x, y, w, h, shade] of [[0,0,156,98,244], [156,0,100,98,233], [0,98,78,158,237], [78,98,178,158,249]]) {
+    c.fillStyle = 'rgb(' + [shade,shade,shade].join(',') + ')';
+    c.fillRect(x, y, w, h);
+    c.strokeStyle = '#a29e96';
+    c.lineWidth = 1.4;
+    c.strokeRect(x, y, w, h);
+    c.fillStyle = '#928e88';
+    for (let i = 7; i < w; i += 23) {
+      c.fillRect(x+i, y+4, 1.7, 1.7);
+      c.fillRect(x+i, y+h-5, 1.7, 1.7);
+    }
+  }
+  const map = new THREE.CanvasTexture(tile);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  return map;
 }
 
 function buildAirframe() {
-  const m = modelBuilder();
-  // Couples du fuselage : profondeur, demi-largeur, bas et haut.
-  const stations = [[-8.8,.12,-.12,.06],[-7.4,.74,-.48,.46],[-4.8,1.43,-.93,.78],
-    [-1.4,1.68,-1.02,.92],[1.9,1.48,-.88,1.0],[5.3,.86,-.48,.81],[8.6,.24,.14,.53]];
+  const m = modelBuilder(), lamps = modelBuilder();
+  // Le nez pointe vers -Z. Chaque couple décrit la largeur, le ventre et le dos.
+  const stations = [[-9.2,.22,-.08,.06],[-8.75,.48,-.24,.13],[-6.3,1.22,-.54,.55],
+    [-3.35,1.85,-.83,1.04],[-.7,2.38,-.99,1.16],[2.5,2.52,-.89,1.24],[5.35,1.94,-.71,1.01],[6.9,1.26,-.33,.64]];
   function ring([z,w,b,t]) {
-    return [[-w*.68,t,z],[w*.68,t,z],[w,t*.38,z],[w*.91,b*.65,z],[w*.58,b,z],
-      [-w*.58,b,z],[-w*.91,b*.65,z],[-w,t*.38,z]];
+    return [[-w*.56,t,z],[w*.56,t,z],[w,.19,z],[w*.90,b*.68,z],[w*.56,b,z],
+      [-w*.56,b,z],[-w*.90,b*.68,z],[-w,.19,z]];
   }
   for (let i = 1; i < stations.length; i++) {
     const a = ring(stations[i-1]), b = ring(stations[i]);
     for (let j = 0; j < a.length; j++) {
       const k = (j+1) % a.length;
-      m.skin(a[j], b[j], b[k], a[k], [white,white,teal,metal,dark,metal,teal,white][j]);
+      m.skin(a[j], b[j], b[k], a[k], i === 1 ? metal : [white,white,0xc3bcae,metal,dark,metal,0xc3bcae,white][j]);
     }
   }
-  m.box([0,.33,8.6],[.39,.31,.06],teal);
-  // Verrière panoramique à panneaux et montants.
-  const roof = [[-5.8,.67,.67,.90],[-4.35,1.12,.8,1.77],[-2.25,1.22,.91,2.01],[-.65,.91,.94,1.68],[.2,.56,.95,1.0]];
-  for (let i = 1; i < roof.length; i++) {
-    const [z,w,b,t] = roof[i-1], [Z,W,B,T] = roof[i];
-    for (const side of [-1,1]) {
-      const a=[side*w,b,z], c=[side*w*.58,t,z], d=[side*W*.58,T,Z], e=[side*W,B,Z];
-      m.skin(a,c,d,e,i===1 ? 0x84a8ae : glass); m.beam(c,d,.045,metal); m.beam(a,e,.06,teal);
-      if (i < roof.length - 1) m.beam(d,e,.052,metal);
-    }
-    m.skin([-w*.58,t,z],[w*.58,t,z],[W*.58,T,Z],[-W*.58,T,Z],0x7697a0);
+  for (const i of [0, stations.length-1]) {
+    const edge = ring(stations[i]);
+    for (let j=1; j<edge.length-1; j++) m.triangle(edge[0],edge[j],edge[j+1],dark);
   }
-  // Longues ailes d'observation à dièdre, extrémités orange et nacelles jumelles.
+
+  // Verrière en fuseau. Les arceaux suivent exactement la courbure du verre.
+  const canopy = [[-7.25,.23,.40,.48],[-6.1,.72,.59,1.03],[-4.7,1.04,.80,1.66],
+    [-3.1,1.13,1.01,2.02],[-1.95,1.03,1.08,1.95],[-1.08,.76,1.13,1.56],[-.74,.51,1.15,1.20]];
+  function windowPoint([z,w,b,t], j) {
+    const a = Math.PI*j/12;
+    return [w*Math.cos(a), b+(t-b)*Math.sin(a), z];
+  }
+  const glazing=new THREE.BufferGeometry(), glassPoints=[], glassFaces=[];
+  for (const section of canopy) {
+    for (let j=0; j<=12; j++) glassPoints.push(...windowPoint(section,j));
+  }
+  for (let i=1; i<canopy.length; i++) {
+    for (let j=0; j<12; j++) {
+      const a=windowPoint(canopy[i-1],j), b=windowPoint(canopy[i],j);
+      const c=windowPoint(canopy[i],j+1), d=windowPoint(canopy[i-1],j+1);
+      const k=(i-1)*13+j;
+      glassFaces.push(k,k+1,k+14,k,k+14,k+13);
+      if (j === 0 || j === 11) m.beam(j ? d : a, j ? c : b, .067, metal);
+      if (i === 4 || i === 6) m.beam(b,c,i === 6 ? .060 : .028,metal);
+    }
+  }
+  glazing.setAttribute('position',new THREE.Float32BufferAttribute(glassPoints,3));
+  glazing.setIndex(glassFaces); glazing.computeVertexNormals();
+  // Siège, appuie-tête et casque visibles à travers le verre ambré.
+  m.box([0,1.14,-3.22],[.72,.92,.28],dark,[-.17,0,0]);
+  m.box([0,1.60,-3.25],[.47,.28,.23],metal);
+  m.add(new THREE.SphereGeometry(.24,16,12),0xb5a490,[0,1.51,-3.64]);
+  m.box([0,1.51,-3.82],[.36,.13,.09],dark);
+  m.box([0,.89,-5.27],[1.14,.24,.43],dark,[.19,0,0]);
+
+  // Ailes basses en flèche. Les bandes épousent le profil des deux faces.
+  const wingRoot=1.18, wingTip=9.9;
+  function wingPoint(sign, span, chord, bottom=false) {
+    const t=(span-wingRoot)/(wingTip-wingRoot);
+    const lead=-4.15+7.25*t, tail=6.55-1.6*t;
+    const thickness=(1-.84*t)*Math.sin(Math.PI*chord)**.72;
+    return [sign*span, .04+.22*t+thickness*(bottom ? -.42 : .52), lead+(tail-lead)*chord];
+  }
   for (const s of [-1,1]) {
-    const sections = [[1.05,.08,-3.15,3.8],[3.6,.13,-2.36,3.82],[8.5,.57,-.77,3.72],
-      [10.8,.9,.42,3.67],[11.28,.97,.68,3.66],[12.32,1.22,1.31,3.55],[13.2,1.83,2.55,3.39]];
-    for (let i=1; i<sections.length; i++) {
-      const section = ([x,y,lead,tail]) => [[s*x,y,lead],[s*x,y+.19,lead+(tail-lead)*.29],
-        [s*x,y,tail],[s*x,y-.13,lead+(tail-lead)*.30]];
-      const a=section(sections[i-1]), b=section(sections[i]);
-      const paints=[white,white,metal,metal];
-      if (i===4 || i===6) paints.fill(orange);
-      if (i===5) paints[0]=teal;
-      for(let j=0;j<4;j++) m.skin(a[j],a[(j+1)%4],b[(j+1)%4],b[j],paints[j]);
+    const spans=[wingRoot,3.8,5.9,6.38,6.6,7.15,8.52,9.42,wingTip], chords=[0,.07,.29,.7,.81,.97,1];
+    for (let i=1; i<spans.length; i++) {
+      for (let j=1; j<chords.length; j++) {
+        const color = j === 6 ? metal : i === 3 || i === 5 || i === 8 ? red : white;
+        for (const bottom of [false,true]) {
+          const point=(span,chord)=>wingPoint(s,span,chord,bottom);
+          m.skin(point(spans[i-1],chords[j-1]),point(spans[i],chords[j-1]),
+            point(spans[i],chords[j]),point(spans[i-1],chords[j]),bottom ? 0x9b9589 : color);
+        }
+      }
     }
-    m.skin([s*4,.31,2.92],[s*9,.74,2.92],[s*9,.71,3.19],[s*4,.27,3.36],teal);
-    const x=s*2.85;
-    function nacelle(z, front, rear, length, paint) {
-      m.add(new THREE.CylinderGeometry(rear,front,length,20),paint,[x,-.32,z],[Math.PI/2,0,0]);
+    const tip = (chord,height) => {const p=wingPoint(s,wingTip,chord); p[1]+=height; return p;};
+    m.triangle(tip(.02,0),tip(.85,.55),tip(1,0),red);
+    lamps.beam(tip(.22,.015),tip(.62,.015),.042,0xff4029);
+
+    // Les prises latérales s'ouvrent vers l'avant dans l'épaisseur des épaules.
+    const inlet=[[s*1.25,1.03,-3.3],[s*3.47,.56,-2.36],[s*2.88,-.43,-1.96],[s*1.65,-.42,-2.8]];
+    const duct=inlet.map(([x,y,z])=>[x*.99,y+.13,z+2.55]);
+    const inner=inlet.map(([x,y,z])=>[s*2.32+(x-s*2.32)*.84,.16+(y-.16)*.76,z+.12]);
+    for (let j=0; j<4; j++) {
+      const k=(j+1)%4;
+      m.skin(inlet[j],inlet[k],duct[k],duct[j],j<2 ? white : metal);
+      m.skin(inlet[j],inner[j],inner[k],inlet[k],metal);
     }
-    nacelle(.15,.83,1.01,2.4,white); nacelle(2.07,1.01,.71,1.45,metal);
-    nacelle(-1.14,.86,.84,.18,orange); nacelle(-1.245,.68,.68,.06,dark);
-    nacelle(2.88,.72,.69,.22,teal); nacelle(3.005,.54,.54,.04,dark);
-    nacelle(3.034,.32,.32,.025,0xd18c52);
-    m.beam([s*.65,.35,4.0],[s*1.65,2.65,7.15],.125,metal);
-    m.skin([s*.65,.35,3.8],[s*1.62,2.72,6.83],[s*1.7,2.82,8.15],[s*.77,.55,7.91],teal);
-    m.skin([s*1.51,2.40,6.5],[s*1.62,2.73,6.82],[s*1.7,2.83,8.16],[s*1.60,2.50,8.12],orange);
-    m.skin([s*.48,.6,5.56],[s*3.89,.81,7.15],[s*4.05,.89,7.9],[s*.57,.69,7.51],white);
-    for(let i=0;i<7;i++) {
-      const angle=i*2*Math.PI/7;
-      m.beam([x+.18*Math.cos(angle),-.32+.18*Math.sin(angle),3.037],
-        [x+.47*Math.cos(angle+.2),-.32+.47*Math.sin(angle+.2),3.022],.036,metal);
+    m.skin(...inner,0x1c1919);
+    // Chaque dérive porte un chevron crème sur une bande rouge.
+    const fin=(height,chord,offset=0)=>[s*(1.97+.60*height+offset),.88+3.68*height,
+      1.15+2.05*height+chord*(4.42-2.51*height)];
+    for (const [a,b,color] of [[0,.23,white],[.23,.74,red],[.74,.92,white],[.92,1,metal]]) {
+      for (const depth of [-.08,.08]) m.skin(fin(a,0,depth),fin(b,0,depth),fin(b,1,depth),fin(a,1,depth),color);
+      m.skin(fin(a,0,-.08),fin(b,0,-.08),fin(b,0,.08),fin(a,0,.08),metal);
+      m.skin(fin(a,1,-.08),fin(b,1,-.08),fin(b,1,.08),fin(a,1,.08),dark);
     }
-    for(let i=0;i<5;i++) m.box([s*.83,1.015,.48+i*.19],[.48,.045,.065],metal);
+    m.skin(fin(1,0,-.08),fin(1,1,-.08),fin(1,1,.08),fin(1,0,.08),metal);
+    for (const depth of [-.085,.085]) {
+      const stripe=(a,b,c,d)=>m.skin(fin(...a,depth),fin(...b,depth),fin(...c,depth),fin(...d,depth),white);
+      stripe([.34,.26],[.65,.42],[.65,.51],[.34,.37]);
+      stripe([.65,.42],[.65,.51],[.34,.68],[.34,.58]);
+    }
+    for (let j=0; j<5; j++) m.box([s*1.39,1.18,.28+j*.27],[.63,.09,.13],dark);
+    // Grilles de poupe et feux encastrés sous les dérives.
+    m.box([s*.62,.21,6.91],[.93,.44,.06],metal);
+    for (let j=0; j<4; j++) m.box([s*.62,.07+j*.092,6.948],[.85,.048,.03],dark);
+    lamps.box([s*.96,.49,6.942],[.29,.047,.03],0xff673a);
   }
-  const hull = m.mesh();
-  const label = document.createElement('canvas'); label.width=512; label.height=128;
+
+  // Turbine dorsale unique, ailettes sombres et anneau lumineux aux deux extrémités.
+  const engineY=nozzle.y;
+  function cylinder(front,back,rFront,rBack,color) {
+    m.add(new THREE.CylinderGeometry(rBack,rFront,back-front,36,1,true),color,
+      [0,engineY,(front+back)/2],[Math.PI/2,0,0]);
+  }
+  cylinder(-.83,-.65,1.10,1.23,metal);
+  cylinder(-.65,.3,1.23,1.27,red);
+  cylinder(.3,.44,1.28,1.28,dark);
+  cylinder(.44,2.35,1.26,1.35,red);
+  cylinder(2.35,2.5,1.36,1.36,metal);
+  cylinder(2.5,4.35,1.35,1.16,red);
+  cylinder(4.35,nozzle.z,1.16,.94,metal);
+  for (let i=0; i<11; i++) {
+    const a=i*Math.PI/10, x=Math.cos(a), y=Math.sin(a);
+    m.beam([1.27*x,engineY+1.27*y,.58],[1.34*x,engineY+1.34*y,2.18],.021,metal);
+    m.beam([1.12*x,engineY+1.12*y,4.59],[.98*x,engineY+.98*y,5.47],.044,dark);
+  }
+  for (const [z,r,face] of [[-.83,1.1,-1],[nozzle.z,.94,1]]) {
+    const p=(angle,radius,depth)=>[Math.cos(angle)*radius,engineY+Math.sin(angle)*radius,z+face*depth];
+    for (let i=0; i<36; i++) {
+      const a=i*Math.PI/18,b=(i+1)*Math.PI/18;
+      m.skin(p(a,r,0),p(b,r,0),p(b,r*.87,-.08),p(a,r*.87,-.08),dark);
+      lamps.skin(p(a,r*.87,-.08),p(b,r*.87,-.08),p(b,r*.59,-.15),p(a,r*.59,-.15),i%3 ? 0xff6134 : 0x8a2822);
+      m.skin(p(a,r*.59,-.15),p(b,r*.59,-.15),p(b+.32,r*.24,-.05),p(a+.32,r*.24,-.05),i%2 ? dark : metal);
+      m.triangle(p(a+.32,r*.24,-.05),p(b+.32,r*.24,-.05),p(0,0,.08),metal);
+    }
+  }
+
+  const hull = m.mesh({map:panelTexture()});
+  const glassMaterial=new THREE.MeshPhongMaterial({color:0x826954,specular:0x827b76,
+    shininess:46,transparent:true,opacity:.67,side:THREE.FrontSide,depthWrite:false});
+  hull.add(new THREE.Mesh(glazing,glassMaterial), lamps.mesh({}, true));
+  // Marquage sur l'extrados. Les quatre coins suivent la pente de l'aile.
+  const label=document.createElement('canvas'); label.width=512; label.height=192;
   const ink=label.getContext('2d');
-  ink.fillStyle='#153e43'; ink.textAlign='center'; ink.textBaseline='middle';
-  ink.font='bold 80px sans-serif'; ink.fillText('ALIZÉ',128,67); ink.fillText('A–03',384,67);
-  const positions=[], uvs=[];
-  for(const [left,right,u] of [[-9.2,-4.8,0],[4.8,9.2,.5]]) {
-    for(const [x,z,du,v] of [[left,.48,0,1],[left,2.38,0,0],[right,.48,.5,1],
-                            [right,.48,.5,1],[left,2.38,0,0],[right,2.38,.5,0]]) {
-      const y=.32+(Math.abs(x)-3.6)*.105-(z-.48)*.04;
-      positions.push(x,y+.10,z); uvs.push(u+du,v);
-    }
+  ink.fillStyle='#322e2c'; ink.textAlign='center';
+  ink.font='bold 95px sans-serif'; ink.fillText('A-27',256,100);
+  ink.font='bold 43px sans-serif'; ink.fillText('R E C O N',256,153);
+  const mark=new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(label),transparent:true,
+    depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+  for (const s of [-1,1]) {
+    const corners=[[4.1,.33],[5.78,.33],[5.78,.53],[4.1,.53]].map(([x,t])=>wingPoint(s,x,t));
+    const geo=new THREE.BufferGeometry().setFromPoints(corners.map(([x,y,z])=>new THREE.Vector3(x,y+.025,z)));
+    geo.setIndex([0,1,2,0,2,3]);
+    geo.setAttribute('uv',new THREE.Float32BufferAttribute(s===1 ? [0,1,1,1,1,0,0,0] : [1,1,0,1,0,0,1,0],2));
+    hull.add(new THREE.Mesh(geo,mark));
   }
-  const geo=new THREE.BufferGeometry();
-  geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
-  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
-  hull.add(new THREE.Mesh(geo,new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(label),transparent:true,depthWrite:false})));
   return hull;
 }
 
@@ -132,12 +256,12 @@ function buildCockpit() {
   const m=modelBuilder();
   m.box([0,-.82,-2.14],[2.43,.57,.60],dark);
   m.box([0,-.53,-2.18],[2.48,.06,.67],metal);
-  m.box([0,-.66,-1.80],[1.37,.32,.11],teal);
+  m.box([0,-.66,-1.80],[1.37,.32,.11],dark);
   for (const s of [-1,1]) {
     m.beam([s*1.14,-.69,-1.91],[s*.94,.60,-2.25],.035,metal);
     m.beam([s*.94,.60,-2.25],[s*.91,.72,.05],.031,dark);
-    m.box([s*1.16,-.74,-.85],[.18,.19,2.25],teal);
-    for(let i=0;i<4;i++) m.box([s*(.75+i*.095),-.62,-1.82],[.055,.046,.054],i===0?orange:metal);
+    m.box([s*1.16,-.74,-.85],[.18,.19,2.25],dark);
+    for(let i=0;i<4;i++) m.box([s*(.75+i*.095),-.62,-1.82],[.055,.046,.054],i===0?red:metal);
     m.box([s*.91,-.76,-1.82],[.33,.047,.045],metal);
   }
   m.beam([-.94,.60,-2.25],[.94,.60,-2.25],.035,metal);
@@ -160,6 +284,7 @@ function buildCockpit() {
 
 export function createJet(scene) {
   const root = new THREE.Group(), hull = buildAirframe();
+  const exhaust = createExhaust(hull,scene,nozzle);
   const { cockpit, instruments } = buildCockpit();
   root.add(hull,cockpit); root.visible=false; root.scale.setScalar(.001); scene.add(root);
   // L'origine du cockpit est l'œil du pilote, solidaire de la cellule.
@@ -170,29 +295,38 @@ export function createJet(scene) {
   const basis = new THREE.Matrix4(), right = new THREE.Vector3(), back = new THREE.Vector3();
   const look = new THREE.Vector3(), cameraUp = new THREE.Vector3(), ahead = new THREE.Vector3();
   const axis = new THREE.Vector3(), attitude = new THREE.Quaternion(), rotation = new THREE.Euler();
-  let radius = 0, bank = 0, incline = 0;
+  let radius = 0, bank = 0, incline = 0, thrust = 0;
   const jet = {
-    kind:'jet', cockpit:false, stableHorizon:false, speed:0, targetKmh:330, targetHeight:150,
-    clearance:0, yaw:0, pitch:0, distance:.048,
+    kind:'jet', cockpit:false, stableHorizon:false, speed:0, targetKmh:cruiseKmh, targetHeight:cruiseHeight,
+    clearance:0, yaw:0, pitch:0, distance:.036,
     start() {
       radius=bank=incline=0;
-      this.targetKmh=330; this.targetHeight=150; this.speed=this.targetKmh/3.6;
-      this.clearance=.15; this.distance=.048; this.cockpit=false; this.yaw=-.28; this.pitch=0;
+      exhaust.reset(); thrust=(cruiseKmh-120)/(maxKmh-120);
+      this.targetKmh=cruiseKmh; this.targetHeight=cruiseHeight; this.speed=this.targetKmh/3.6;
+      this.clearance=cruiseHeight*.001; this.distance=.036; this.cockpit=false; this.yaw=this.pitch=0;
+      this.centerView=true;
       hull.visible=true; cockpit.visible=false; root.visible=true;
     },
-    stop() { root.visible=false; },
+    stop() { root.visible=false; exhaust.reset(); },
     get radius() { return radius; },
     toggle() {
       this.cockpit=!this.cockpit; hull.visible=!this.cockpit; cockpit.visible=this.cockpit;
-      this.yaw=this.cockpit ? 0 : -.28; this.pitch=0;
+      this.yaw=this.pitch=0;
       this.refreshInstruments();
     },
     refreshInstruments() { if (this.cockpit) instruments(this.speed,this.clearance); },
+    setSpeed(kmh) { this.targetKmh=clamp(kmh,120,maxKmh); },
     zoom(factor) { this.distance=clamp(this.distance*factor,.029,.16); },
     fly(dt, up, forward, ground, throttle, turn, climb, boost, brake) {
-      this.targetKmh=clamp(this.targetKmh+throttle*95*dt,120,600);
+      if (this.centerView) {
+        this.yaw=Math.atan2(Math.sin(this.yaw),Math.cos(this.yaw))*Math.exp(-dt*5);
+        this.pitch*=Math.exp(-dt*5);
+      }
+      this.setSpeed(this.targetKmh+throttle*95*dt);
       this.targetHeight=clamp(this.targetHeight+climb*100*dt,60,650);
-      const desiredSpeed=(brake ? 120 : boost ? 900 : this.targetKmh)/3.6;
+      const desiredSpeed=(brake ? 120 : boost ? maxKmh : this.targetKmh)/3.6;
+      const demand=clamp((desiredSpeed*3.6-120)/(maxKmh-120)+(desiredSpeed-this.speed)/55,0,1);
+      thrust+=(demand-thrust)*(1-Math.exp(-dt*5));
       this.speed+=(desiredSpeed-this.speed)*(1-Math.exp(-dt*(brake?1.6:.85)));
       bank+=(turn*.69-bank)*(1-Math.exp(-dt*2.8));
       forward.applyAxisAngle(up,-Math.tan(bank)*dt*27/this.speed);
@@ -207,17 +341,18 @@ export function createJet(scene) {
       const target=Math.max(floor,near-.014,far-.055)+clearance;
       const previous=radius || floor+clearance;
       radius=previous+(target-previous)*(1-Math.exp(-dt*(target>previous ? 2.8 : 1.15)));
-      radius=Math.max(radius,floor+.045);
+      radius=Math.max(radius,floor+Math.min(this.clearance,clearance));
       this.clearance=radius-floor;
       const slope=Math.atan2(radius-previous,Math.max(.000001,this.speed*.001*dt));
       incline+=(clamp(slope,-.31,.38)-incline)*(1-Math.exp(-dt*2.2));
     },
-    pose(up,forward,ground,pos,quat,moving=false) {
+    pose(up,forward,ground,pos,quat,moving=false,dt=0) {
       if (!moving || !radius) { radius=ground(up)+this.targetHeight*.001; this.clearance=this.targetHeight*.001; }
       right.crossVectors(forward,up).normalize(); back.copy(forward).negate();
       root.position.copy(up).multiplyScalar(radius);
       root.quaternion.setFromRotationMatrix(basis.makeBasis(right,up,back));
       attitude.setFromEuler(rotation.set(incline,0,-bank,'XZY')); root.quaternion.multiply(attitude);
+      if (moving) exhaust.update(dt,root,up,thrust);
       if (this.cockpit) {
         pos.copy(eye).multiplyScalar(.001).applyQuaternion(root.quaternion).add(root.position);
         cameraUp.set(0,1,0).applyQuaternion(root.quaternion);
@@ -231,7 +366,8 @@ export function createJet(scene) {
         pos.copy(root.position).addScaledVector(look,-this.distance*Math.cos(elevation))
           .addScaledVector(up,this.distance*Math.sin(elevation));
         pos.setLength(Math.max(pos.length(),ground(pos)+.004));
-        look.copy(root.position).addScaledVector(forward,.004); cameraUp.copy(up);
+        const lead=.007*Math.max(0,Math.cos(this.yaw))**2;
+        look.copy(root.position).addScaledVector(forward,lead).addScaledVector(up,.004); cameraUp.copy(up);
       }
       quat.setFromRotationMatrix(basis.lookAt(pos,look,cameraUp));
     }
