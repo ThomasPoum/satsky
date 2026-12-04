@@ -8,15 +8,6 @@ const cruiseKmh = 330, maxKmh = 2400, minClearance = .100; // kilomètres au-des
 const white = 0xd9d3c4, red = 0xa82d26, metal = 0x69625b, dark = 0x2a292c;
 const nozzle = new THREE.Vector3(0,1.39,5.62);
 
-function stickAxis(pixels, halfSize) {
-  // Le cercle central laisse le pilote relâcher le virage ou garder sa hauteur.
-  return Math.sign(pixels) * clamp((Math.abs(pixels)-12)/Math.max(1,halfSize*.78-12),0,1);
-}
-export function readJetMouse(event, rect, stick) {
-  return stick.set(stickAxis(event.clientX-rect.left-rect.width/2,rect.width/2),
-    stickAxis(rect.top+rect.height/2-event.clientY,rect.height/2));
-}
-
 // Assemble les pièces fixes en un seul maillage coloré par vue.
 function modelBuilder() {
   const pos = [], normals = [], colors = [], color = new THREE.Color();
@@ -545,17 +536,27 @@ export function createJet(scene, meanRadius=3389.5) {
   const basis = new THREE.Matrix4(), right = new THREE.Vector3(), back = new THREE.Vector3();
   const look = new THREE.Vector3(), cameraUp = new THREE.Vector3(), ahead = new THREE.Vector3();
   const axis = new THREE.Vector3(), attitude = new THREE.Quaternion(), rotation = new THREE.Euler();
+  const aim = new THREE.Vector3(), flightPath = new THREE.Vector3();
+  const aimView = new THREE.Quaternion(), chaseView = new THREE.Quaternion(), transport = new THREE.Quaternion();
+  let newAim = false, pitchAim = false;
+  let plannedRadius = 0, pilotPitch = 0;
   let radius = 0, bank = 0, incline = 0, thrust = 0;
+  function approachAltitude(current, target, dt) {
+    const change = (target-current)*(-Math.expm1(-dt*(target>current ? 2.8 : 1.15)));
+    return current+clamp(change,-.2*dt,.32*dt);
+  }
   function depart(floor) {
-    radius = floor+minClearance;
+    plannedRadius = radius = floor+minClearance;
+    pilotPitch=0;
     jet.targetAltitude = (radius-meanRadius)*1000;
     jet.clearance = minClearance;
   }
   const jet = {
     kind:'jet', cockpit:false, stableHorizon:false, speed:0, targetKmh:cruiseKmh, targetAltitude:0,
-    clearance:0, yaw:0, pitch:0, distance:.036,
+    clearance:0, yaw:0, pitch:0, distance:.036, aim, flightPath,
     start() {
       radius=bank=incline=0;
+      this.clearAim();
       exhaust.reset(); thrust=(cruiseKmh-120)/(maxKmh-120);
       this.targetKmh=cruiseKmh; this.targetAltitude=0; this.speed=this.targetKmh/3.6;
       this.clearance=minClearance; this.distance=.036; this.cockpit=false; this.yaw=this.pitch=0;
@@ -577,8 +578,16 @@ export function createJet(scene, meanRadius=3389.5) {
     refreshInstruments() { if (this.cockpit) instruments(this.speed,this.clearance); },
     setSpeed(kmh) { this.targetKmh=clamp(kmh,120,maxKmh); },
     setAltitude(meters) { this.targetAltitude=clamp(meters,-9000,30000); },
+    clearAim() { aim.set(0,0,0); newAim=pitchAim=false; },
+    pointAt(direction, view, follow=0) {
+      // Le mouvement de souris ramène la caméra derrière le jet. À l'arrêt, le cercle reste sous le pointeur.
+      aim.copy(direction).applyQuaternion(transport.copy(view).invert());
+      aimView.copy(view).slerp(chaseView,follow);
+      aim.applyQuaternion(aimView);
+      newAim=true;
+    },
     zoom(factor) { this.distance=clamp(this.distance*factor,.021,.42); },
-    fly(dt, up, forward, ground, throttle, turn, climb, boost, brake, holdHeading=false) {
+    fly(dt, up, forward, ground, throttle, turn, climb, boost, brake) {
       if (this.centerView) {
         this.yaw=Math.atan2(Math.sin(this.yaw),Math.cos(this.yaw))*Math.exp(-dt*5);
         this.pitch*=Math.exp(-dt*5);
@@ -591,27 +600,66 @@ export function createJet(scene, meanRadius=3389.5) {
       thrust+=(demand-thrust)*(1-Math.exp(-dt*5));
       const speedChange=(desiredSpeed-this.speed)*(1-Math.exp(-dt*(brake ? 1.6 : 1.1)));
       this.speed+=clamp(speedChange,-150*dt,115*dt);
-      bank+=(turn*.69-bank)*(1-Math.exp(-dt*2.8));
-      if (!holdHeading || turn) forward.applyAxisAngle(up,-Math.tan(bank)*dt*27/Math.sqrt(this.speed*cruiseKmh/3.6));
+      if (turn || climb) this.clearAim();
+      const aiming = aim.lengthSq() > 0;
+      const error = aiming ? Math.atan2(aim.dot(right.crossVectors(forward,up)),aim.dot(forward)) : 0;
+      const response = -Math.expm1(-9*dt), turnLimit = (2.65-.60*this.speedFraction)*dt;
+      const yaw = aiming ? clamp(error*response,-turnLimit,turnLimit) : turn*turnLimit;
+      forward.applyAxisAngle(up,-yaw);
+      bank += (clamp(yaw/Math.max(turnLimit,1e-9),-1,1)*.92-bank)*response;
+
+      if (newAim) {
+        const elevation = Math.asin(clamp(aim.dot(up),-1,1));
+        // L'horizon visible est sous l'horizontale. Une fois le palier choisi, une crête ne change pas le mode.
+        const dip = Math.acos(clamp(1-this.clearance/radius,0,1));
+        pitchAim = elevation > .018 || elevation < -dip-.018;
+        if (!pitchAim) aim.projectOnPlane(up).normalize();
+        newAim=false;
+      }
+      const elevation = pitchAim ? Math.asin(clamp(aim.dot(up),-1,1)) : 0;
+      pilotPitch = pitchAim ? pilotPitch+(elevation-pilotPitch)*response : 0;
+      const pitch = pitchAim ? pilotPitch : incline;
+      const travel = this.speed*.001*dt, horizontal = travel*Math.cos(pitch);
       axis.crossVectors(up,forward).normalize();
-      const arc=this.speed*.001/radius;
+      const arc=this.speed*.001*Math.cos(pitch)/radius;
       up.applyAxisAngle(axis,arc*dt).normalize();
       forward.applyAxisAngle(axis,arc*dt).normalize();
+      if (aiming) {
+        transport.setFromAxisAngle(axis,arc*dt);
+        aim.applyQuaternion(transport);
+        aimView.premultiply(transport);
+      }
       const floor=ground(up);
       // Échantillons du relief déjà disponible en avant du nez. Pas de demande réseau supplémentaire.
       const near=ground(ahead.copy(up).applyAxisAngle(axis,arc*.9));
       const far=ground(ahead.copy(up).applyAxisAngle(axis,arc*2.4));
       const safeRadius=Math.max(floor,near-.014,far-.055)+minClearance;
-      const target=Math.max(meanRadius+this.targetAltitude*.001,safeRadius);
       const previous=radius;
-      const rise=(target-radius)*(1-Math.exp(-dt*(target>radius ? 2.8 : 1.15)));
-      radius=Math.max(floor+minClearance,radius+clamp(rise,-.2*dt,.32*dt));
+      // Seul le déplacement vertical voulu déplace le palier. Le relief peut soulever l'avion seul.
+      const manualRise = travel*Math.sin(pilotPitch);
+      const altitude = pitchAim ? clamp(radius+manualRise,meanRadius-9,meanRadius+30)
+                                : meanRadius+this.targetAltitude*.001;
+      if (pitchAim) {
+        // Un piqué arrêté par le relief ne doit pas accumuler une consigne sous le sol.
+        if (manualRise>=0 || altitude>=safeRadius) {
+          plannedRadius = clamp(plannedRadius+(altitude-radius),meanRadius-9,meanRadius+30);
+        }
+        this.setAltitude((plannedRadius-meanRadius)*1000);
+      } else {
+        plannedRadius=approachAltitude(plannedRadius,altitude,dt);
+      }
+      const target = Math.max(altitude,safeRadius);
+      const directPitch = pitchAim && altitude >= safeRadius;
+      const next = directPitch ? altitude : approachAltitude(radius,target,dt);
+      radius=Math.max(floor+minClearance,next);
       this.clearance=radius-floor;
-      const slope=Math.atan2(radius-previous,Math.max(.000001,this.speed*.001*dt));
-      incline+=(clamp(slope,-.31,.38)-incline)*(1-Math.exp(-dt*2.2));
+      const slope=Math.atan2(radius-previous,Math.max(1e-12,horizontal));
+      flightPath.copy(forward).multiplyScalar(Math.cos(slope)).addScaledVector(up,Math.sin(slope));
+      incline = directPitch && radius===next ? slope
+        : incline + (clamp(slope,-.8,.8)-incline)*response;
     },
     pose(up,forward,ground,pos,quat,moving=false,dt=0) {
-      if (!moving || !radius) depart(ground(up));
+      if (!moving || !radius) { depart(ground(up)); flightPath.copy(forward); }
       right.crossVectors(forward,up).normalize(); back.copy(forward).negate();
       root.position.copy(up).multiplyScalar(radius);
       root.quaternion.setFromRotationMatrix(basis.makeBasis(right,up,back));
@@ -623,17 +671,25 @@ export function createJet(scene, meanRadius=3389.5) {
         if (this.stableHorizon) cameraUp.copy(up);
         look.set(0,0,-1).applyQuaternion(root.quaternion).applyAxisAngle(cameraUp,this.yaw);
         right.crossVectors(look,cameraUp).normalize();
-        look.applyAxisAngle(right,this.pitch-.10).add(pos);
+        look.applyAxisAngle(right,this.pitch).add(pos);
       } else {
-        const elevation=.32+this.pitch;
+        const elevation=clamp(.16+this.pitch-incline*Math.cos(this.yaw),-1.42,1.42);
         look.copy(forward).applyAxisAngle(up,this.yaw);
         pos.copy(root.position).addScaledVector(look,-this.distance*Math.cos(elevation))
           .addScaledVector(up,this.distance*Math.sin(elevation));
         pos.setLength(Math.max(pos.length(),ground(pos)+.004));
-        const lead=.007*Math.max(0,Math.cos(this.yaw))**2;
-        look.copy(root.position).addScaledVector(forward,lead).addScaledVector(up,.004); cameraUp.copy(up);
+        look.copy(root.position).addScaledVector(up,this.distance*Math.sin(.16)); cameraUp.copy(up);
       }
       quat.setFromRotationMatrix(basis.lookAt(pos,look,cameraUp));
+      chaseView.copy(quat);
+      if (moving && aim.lengthSq() && this.centerView) {
+        quat.copy(aimView);
+        if (!this.cockpit) {
+          look.set(0,0,-1).applyQuaternion(quat);
+          pos.copy(root.position).addScaledVector(look,-this.distance).addScaledVector(up,this.distance*Math.sin(.16));
+          pos.setLength(Math.max(pos.length(),ground(pos)+.004));
+        }
+      }
       if (moving && !reduceMotion.matches) airflow.update(pos, forward, this.speed, this.speedFraction);
       else airflow.hide();
     }

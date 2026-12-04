@@ -1,5 +1,8 @@
 const { test, expect } = require('@playwright/test');
 
+// Sur GitHub, les contrôles de menus, de repères et de trajectoire lisent des coordonnées, pas des pixels.
+if (process.env.CI) test.use({ deviceScaleFactor: .25 });
+
 // Mars en 3D : la page charge ses tuiles locales, affiche la planète et répond au zoom.
 test.setTimeout(300_000);
 // Sur GitHub, pas de serveurs extérieurs (relief fin sur R2, images chez Esri) : sans carte graphique, leurs tuiles
@@ -120,7 +123,7 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
   await page.goto('/mars/jet.js');
   const flight = await page.evaluate(async () => {
     const THREE = await import('./three.module.min.js');
-    const {createJet, readJetMouse} = await import('./jet.js');
+    const {createJet} = await import('./jet.js');
     const mean = 3389.5, jet = createJet(new THREE.Scene(),mean);
     const up = new THREE.Vector3(Math.sin(.001), Math.cos(.001), 0);
     const forward = new THREE.Vector3(-Math.cos(.001), Math.sin(.001), 0);
@@ -131,6 +134,8 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
     const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
     jet.start();
     jet.pose(up, forward, floor, pos, quat);
+    // Viser l'horizon visible, sous l'horizontale, et garder la consigne au passage de la crête.
+    jet.pointAt(forward.clone().addScaledVector(up,-.012).normalize(),quat);
     let minHeight = Infinity, minCamera = Infinity, peak = 0, topSpeed = 0, measuredKmh = 0;
     const previous = new THREE.Vector3();
     for (let i = 0; i < 1200; i++) {
@@ -146,28 +151,50 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
     }
     const ridge = {minHeight, minCamera, peak:peak-mean, topSpeed, measuredKmh, x:up.x,
       endAltitude:(jet.radius-mean)*1000, endHeight:jet.clearance, tangent:up.dot(forward)};
-    jet.start();
-    const flat = () => 3389.5, stick = new THREE.Vector2();
-    up.set(0,1,0); forward.set(0,0,-1);
-    jet.pose(up, forward, flat, pos, quat);
-    const mouse = (x,y) => readJetMouse(new PointerEvent('pointermove',{clientX:x,clientY:y}),
-      {left:20,top:40,width:400,height:300},stick);
-    const neutral = mouse(225,185).toArray();
-    mouse(418,42);
-    for (let i=0; i<20; i++) jet.fly(.05,up,forward,flat,1,stick.x,stick.y,false,false);
-    const right = forward.x, height = jet.targetAltitude, speed = jet.speed*3.6;
-    const side = forward.clone().cross(up).normalize();
-    jet.fly(.05,up,forward,flat,0,0,0,false,false,true);
-    const lookDrift = forward.dot(side);
+    const flat = () => mean;
+    const steps = [];
+    // Le déplacement entre deux positions doit rejoindre le rayon visé, même souris immobile.
+    for (const [kmh,dt] of [[330,1/30],[2400,1/120]]) {
+      jet.start();
+      up.set(0,1,0); forward.set(0,0,-1);
+      jet.pose(up,forward,flat,pos,quat);
+      jet.setAltitude(1400); jet.setSpeed(kmh);
+      const step = () => jet.fly(dt,up,forward,flat,0,0,0,false,false);
+      for (let t=0;t<20;t+=dt) step();
+      for (const [yaw,pitch] of [[.62,.25],[-1.12,-.16]]) {
+        const direction = forward.clone().applyAxisAngle(up,-yaw).multiplyScalar(Math.cos(pitch)).addScaledVector(up,Math.sin(pitch));
+        jet.pointAt(direction,quat);
+        const errors = [];
+        for (let i=1;i<=Math.round(1.5/dt);i++) {
+          previous.copy(up).multiplyScalar(jet.radius);
+          step();
+          const delta = pos.copy(up).multiplyScalar(jet.radius).sub(previous);
+          if ([.1,.5,1.5].some(t => i===Math.round(t/dt))) errors.push(delta.angleTo(direction));
+        }
+        steps.push(errors);
+      }
+    }
+    const height=jet.targetAltitude, reached=(jet.radius-mean)*1000, speed=jet.speed*3.6;
+    // Reprendre le palier après un piqué volontaire, sans repartir vers la précédente consigne.
+    const horizon=forward.clone().addScaledVector(up,-.034).normalize();
+    jet.pointAt(horizon,quat);
+    jet.fly(.05,up,forward,flat,0,0,0,false,false);
+    const levelPitch=jet.flightPath.dot(up);
+    for (let i=0;i<240;i++) jet.fly(.05,up,forward,flat,0,0,0,false,false);
+    const level=(jet.radius-mean)*1000;
+    jet.clearAim();
+    const side=forward.clone().cross(up).normalize();
+    jet.fly(.05,up,forward,flat,0,0,0,false,false);
+    const lookDrift=forward.dot(side);
     jet.zoom(20);
     jet.pose(up,forward,flat,pos,quat,true,.05);
-    const cameraRange = pos.distanceTo(up.clone().multiplyScalar(jet.radius));
+    const cameraRange=pos.distanceTo(up.clone().multiplyScalar(jet.radius));
     jet.setSpeed(5000);
-    const upper = jet.targetKmh, leftDown = mouse(22,338).toArray();
-    jet.fly(.05,up,forward,flat,-1,stick.x,stick.y,false,true);
-    const slower = jet.speed*3.6 < speed, lowerTarget = jet.targetKmh < upper, descending = jet.targetAltitude < height;
+    const upper=jet.targetKmh;
+    jet.fly(.05,up,forward,flat,-1,-1,-1,false,true);
+    const slower=jet.speed*3.6<speed, lowerTarget=jet.targetKmh<upper, descending=jet.targetAltitude<height;
     jet.setSpeed(0);
-    return {...ridge,neutral,right,height,speed,lookDrift,cameraRange,upper,leftDown,slower,lowerTarget,descending,lower:jet.targetKmh};
+    return {...ridge,steps,level,height,reached,levelPitch,lookDrift,cameraRange,upper,slower,lowerTarget,descending,lower:jet.targetKmh};
   });
   expect(flight.minHeight).toBeGreaterThanOrEqual(.1 - 1e-9);
   expect(flight.minCamera).toBeGreaterThan(.003);
@@ -175,16 +202,21 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
   expect(flight.x).toBeLessThan(0);
   expect(flight.endAltitude).toBeCloseTo(-1900, 2);
   expect(flight.endHeight).toBeCloseTo(.6, 3);
+  expect(flight.height).toBeCloseTo(flight.reached,2);
+  expect(flight.level).toBeCloseTo(flight.reached,2);
+  expect(Math.abs(flight.levelPitch)).toBeLessThan(.001);
   expect(flight.measuredKmh).toBeCloseTo(2400, 0);
   expect(flight.topSpeed).toBeCloseTo(2400, 4);
   expect(flight.topSpeed).toBeLessThanOrEqual(2400);
   expect(flight.tangent).toBeCloseTo(0, 9);
-  expect(flight).toMatchObject({neutral:[0,0],leftDown:[-1,-1],lower:120,upper:2400,slower:true,lowerTarget:true,descending:true});
-  expect(flight.right).toBeGreaterThan(.05);
+  expect(flight).toMatchObject({lower:120,upper:2400,slower:true,lowerTarget:true,descending:true});
+  for (const [i,[initial,halfSecond,settled]] of flight.steps.entries()) {
+    expect(initial).toBeLessThan(i%2 ? 1 : .53);
+    expect(halfSecond).toBeLessThan(.16);
+    expect(settled).toBeLessThan(.001);
+  }
   expect(flight.lookDrift).toBeCloseTo(0, 9);
   expect(flight.cameraRange).toBeCloseTo(.42, 4);
-  expect(flight.height).toBeGreaterThan(100);
-  expect(flight.speed).toBeGreaterThan(330);
 });
 
 test('Mars : repères gardés au rechargement, mesure de distance au clic', async ({ page }) => {

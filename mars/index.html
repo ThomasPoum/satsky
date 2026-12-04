@@ -24,8 +24,11 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1
 #cv{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline:none}
 #cv.pick{cursor:crosshair}
 #cv.drag{cursor:grabbing}
-#cv.pilot{cursor:crosshair}
-#flightCenter{position:fixed;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);border:1px solid #fff9;border-radius:50%;box-shadow:0 0 2px #332821;pointer-events:none}
+#cv.pilot{cursor:none}
+#flightCenter{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+#flightCenter i{position:absolute;transform:translate(-50%,-50%);filter:drop-shadow(0 1px 1px #332821)}
+#flightAim{width:24px;height:24px;border:2px solid #fff9;border-radius:50%}
+#flightPath{width:18px;height:12px;background:linear-gradient(#ffda79,#ffda79) center 3px/4px 4px no-repeat,linear-gradient(#ffda79,#ffda79) left 4px/5px 2px no-repeat,linear-gradient(#ffda79,#ffda79) right 4px/5px 2px no-repeat,linear-gradient(#ffda79,#ffda79) center bottom/2px 3px no-repeat}
 #ov{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
 #labels{position:fixed;inset:0;overflow:hidden;pointer-events:none}
 .lb{position:absolute;left:0;top:0;padding:6px 8px;font-size:12px;letter-spacing:.02em;color:var(--ice);white-space:nowrap;pointer-events:none;
@@ -116,7 +119,7 @@ input[type=range]:disabled{opacity:.4}
 <canvas id="cv" tabindex="0" aria-label="Mars en 3D. Glisser pour tourner, molette ou pincement pour zoomer."></canvas>
 <canvas id="ov" aria-hidden="true"></canvas>
 <div id="labels"></div>
-<div id="flightCenter" hidden aria-hidden="true"></div>
+<div id="flightCenter" hidden aria-hidden="true"><i id="flightAim"></i><i id="flightPath"></i></div>
 
 <div id="top"><h1>Mars</h1></div>
 
@@ -161,7 +164,7 @@ input[type=range]:disabled{opacity:.4}
     <input id="flightAltitude" type="number" min="-9000" max="30000" step="1">
     <label for="flightSpeed">Vitesse de croisière <output id="flightSpeedOut" for="flightSpeed">330 km/h</output></label>
     <input id="flightSpeed" type="range" min="120" max="2400" step="10" value="330">
-    <p>Déplacez la souris pour virer, monter ou descendre. Au centre, le jet garde son cap et son altitude. Il monte si le relief approche à moins de 100 m, puis revient à l’altitude choisie.</p>
+    <p>Pointez le cercle blanc dans la direction à prendre. Le repère jaune montre la trajectoire du jet et rejoint le cercle. Pointez plus haut pour monter, plus bas pour descendre. Visez ensuite l’horizon pour garder l’altitude atteinte. Le jet franchit les crêtes avec 100 m de marge, puis retrouve son palier.</p>
     <p>La molette règle le zoom en vue extérieure et la vitesse en cockpit. Alt + molette règle aussi la vitesse en vue extérieure.</p>
     <p>Avec les flèches ou le joystick, gauche et droite font virer, haut et bas règlent la vitesse. R monte, F descend. Maintenez Maj pour accélérer ou Espace pour ralentir.</p>
   </section>
@@ -265,7 +268,7 @@ if (location.protocol === 'file:') {
   document.getElementById('bar').hidden = true;
   document.getElementById('fileHelp').hidden = false;
 } else {
-  import('./mars.js?v=27').catch(error => {
+  import('./mars.js?v=28').catch(error => {
     console.error(error);
     document.getElementById('loadMsg').textContent = 'Impossible de démarrer la 3D. Recharge la page ou essaie un autre navigateur.';
     document.getElementById('bar').hidden = true;

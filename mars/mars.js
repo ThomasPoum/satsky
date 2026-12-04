@@ -4,7 +4,7 @@ import * as THREE from './three.module.min.js';
 
 import { createRover } from './rover.js';
 import { RoverTiles, WHEELS, SCENERY } from './rover-tiles.js';
-import { createJet, readJetMouse } from './jet.js?v=27';
+import { createJet } from './jet.js?v=28';
 import { createVehicleDust } from './vehicle-dust.js?v=2';
 
 const R = 3389.5, DEG = Math.PI / 180;
@@ -1685,7 +1685,11 @@ const walk = {
 const wP = new THREE.Vector3(), wL = new THREE.Vector3(), wR = new THREE.Vector3(), wU = new THREE.Vector3(), wQ = new THREE.Quaternion();
 let activeVehicle, driving = false;
 const flyingJet = () => driving && activeVehicle.kind === 'jet';
-const mouseFlight = new THREE.Vector2();
+const mouseRay = new THREE.Vector3();
+const lastAimPointer = new THREE.Vector2();
+const sightRotation = new THREE.Quaternion();
+let lastAimMove = -Infinity;
+function clearFlightAim() { if (flyingJet()) activeVehicle.clearAim(); }
 const mouseCanFly = () => flyingJet() && !walk.trans && !activeMenu;
 const vehicles = new Map();
 const vehicleChoice = $('vehicleChoice');
@@ -1819,8 +1823,8 @@ function walkByInput(dt) {
     const steer = clamp(r, -1, 1), boost = keys.has('ShiftLeft') || keys.has('ShiftRight');
     if (flyingJet()) {
       const climb = Number(keys.has('KeyR') || keys.has('PageUp')) - Number(keys.has('KeyF') || keys.has('PageDown'));
-      activeVehicle.fly(dt, walk.up, walk.fwd, groundUnder, clamp(f, -1, 1), steer || mouseFlight.x,
-        climb || mouseFlight.y, boost, keys.has('Space'), !!freeLook);
+      activeVehicle.fly(dt, walk.up, walk.fwd, groundUnder, clamp(f, -1, 1), steer,
+        climb, boost, keys.has('Space'));
     } else activeVehicle.drive(dt, walk.up, walk.fwd, walk.eye, f, steer, boost, keys.has('Space'));
     return;
   }
@@ -1987,6 +1991,13 @@ function finishCamera() {
     camera.far = skyFar;
   }
   camera.updateProjectionMatrix();
+  if (flyingJet() && activeVehicle.aim.lengthSq() && !Number.isFinite(steeringTravel)) {
+    // Quand la vitesse change le champ de vision, garder la direction choisie au même pixel.
+    const projection = camera.projectionMatrix.elements;
+    mouseRay.set((2*lastAimPointer.x/cssW-1)/projection[0],(1-2*lastAimPointer.y/cssH)/projection[5],-1)
+      .normalize().applyQuaternion(camera.quaternion);
+    camera.quaternion.premultiply(sightRotation.setFromUnitVectors(mouseRay,activeVehicle.aim));
+  }
   camera.updateMatrixWorld();
   if (camAgl < 2500) { const [tx, ty] = hiKey(camLat, camLon); loadHi(tx, ty).catch(() => {}); }
   if (!walk.on && view.dist < 2500) { const [tx, ty] = hiKey(view.lat, view.lon); loadHi(tx, ty).catch(() => {}); }
@@ -2026,7 +2037,7 @@ let freeLook = null;
 let steeringTravel = Infinity;
 function beginFreeLook() {
   if (freeLook) return;
-  mouseFlight.set(0,0);
+  clearFlightAim();
   activeVehicle.centerView = false;
   $('flightCenter').hidden = true;
   freeLook = { used:false, start:performance.now(), timer:setTimeout(() => {
@@ -2086,8 +2097,9 @@ function goTo(cx, cy) {
 }
 canvas.addEventListener('pointerdown', e => {
   if (freeLook) return;
+  if (flyingJet() && e.pointerType === 'touch') flightSight.hidden=true;
   view.snap = null;
-  mouseFlight.set(0,0);
+  clearFlightAim();
   canvas.setPointerCapture(e.pointerId);
   const mode = e.button === 2 || e.button === 1 || e.ctrlKey ? 'orbit' : e.shiftKey || view.look ? 'look' : 'pan';
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mode });
@@ -2100,14 +2112,21 @@ canvas.addEventListener('pointermove', e => {
   if (freeLook) return;
   const p = pointers.get(e.pointerId);
   if (mouseCanFly() && e.pointerType === 'mouse' && !(e.buttons & 6) && !e.ctrlKey) {
-    const rect = canvas.getBoundingClientRect();
-    readJetMouse(e,rect,mouseFlight);
+    flightSight.hidden=false;
+    const travel = Math.hypot(e.clientX-lastAimPointer.x,e.clientY-lastAimPointer.y);
+    const now = performance.now();
+    const sweeping = activeVehicle.aim.lengthSq() && now-lastAimMove < 100;
+    const follow = sweeping ? -Math.expm1(-Math.min(travel,15)/Math.max(80,cssH*.4)) : 0;
+    lastAimMove=now;
+    lastAimPointer.set(e.clientX,e.clientY);
+    rayAt(e.clientX,e.clientY,mouseRay);
     if (Number.isFinite(steeringTravel)) {
-      steeringTravel += Math.hypot(e.movementX,e.movementY);
-      const span = Math.max(32,Math.min(rect.width,rect.height)*.16);
-      mouseFlight.multiplyScalar(smooth(0,span,steeringTravel));
+      steeringTravel += Math.hypot(e.movementX || 0,e.movementY || 0);
+      const span = Math.max(32,Math.min(canvas.clientWidth,canvas.clientHeight)*.16);
+      mouseRay.lerp(activeVehicle.flightPath,1-smooth(0,span,steeringTravel)).normalize();
       if (steeringTravel >= span) steeringTravel = Infinity;
     }
+    activeVehicle.pointAt(mouseRay,camera.quaternion,follow);
     activeVehicle.centerView = true;
     if (p) { moved += Math.abs(e.clientX-p.x) + Math.abs(e.clientY-p.y); p.x=e.clientX; p.y=e.clientY; }
     return;
@@ -2169,8 +2188,8 @@ function pointerEnd(e) {
   }
 }
 canvas.addEventListener('pointerup', pointerEnd);
-canvas.addEventListener('pointercancel', e => { mouseFlight.set(0,0); pointerEnd(e); });
-canvas.addEventListener('pointerleave', () => mouseFlight.set(0,0));
+canvas.addEventListener('pointercancel', e => { clearFlightAim(); pointerEnd(e); });
+canvas.addEventListener('pointerleave', clearFlightAim);
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('dblclick', e => { if (!tool && !walk.on) goTo(e.clientX, e.clientY); });
 canvas.addEventListener('wheel', e => {
@@ -2227,7 +2246,7 @@ addEventListener('keyup', e => {
 });
 function releaseControls() {
   endFreeLook();
-  keys.clear(); mouseFlight.set(0,0);
+  keys.clear(); clearFlightAim();
   if (driving && !flyingJet()) activeVehicle.cruise=0;
 }
 addEventListener('blur', releaseControls);
@@ -2482,7 +2501,7 @@ function syncGround() {
   joy.hidden = !coarse || !walk.on || !!walk.trans || !!activeMenu;     // un outil ouvert occupe le bas de l'écran
   const ready = driving && !walk.trans;
   const airborne = ready && flyingJet();
-  mouseFlight.set(0,0);
+  clearFlightAim();
   canvas.classList.toggle('pilot', airborne && !activeMenu);
   $('flightCenter').hidden = !airborne || !!activeMenu || coarse;
   $('bCamera').hidden = !ready;
@@ -2853,6 +2872,23 @@ function tag(c, text, x, y, color) {
   c.fillStyle = color; c.fillText(text, x, y);
 }
 
+const flightSight = $('flightCenter'), aimRing = $('flightAim'), pathMark = $('flightPath');
+const sightPoint = new THREE.Vector3();
+function placeFlightMark(element, direction) {
+  sightPoint.copy(direction).transformDirection(camera.matrixWorldInverse);
+  element.hidden = sightPoint.z >= 0;
+  if (element.hidden) return;
+  sightPoint.applyMatrix4(camera.projectionMatrix);
+  element.style.left = (sightPoint.x+1)*cssW*.5+'px';
+  element.style.top = (1-sightPoint.y)*cssH*.5+'px';
+}
+function updateFlightSight() {
+  if (flightSight.hidden) return;
+  const { aim, flightPath } = activeVehicle;
+  placeFlightMark(aimRing,aim.lengthSq() ? aim : flightPath);
+  placeFlightMark(pathMark,flightPath);
+}
+
 let hudT = 0;
 function updateHud(now) {
   if (now - hudT < 150) return;
@@ -2927,6 +2963,7 @@ function tick(now) {
   const dt = Math.min((now - lastT) / 1000, 0.1) || 0.016; lastT = now; frame++; simT += dt;
   resize();
   updateCamera(dt);
+  updateFlightSight();
   shared.uTime.value = now / 1000;
   selectTiles();
   renderFrame();
