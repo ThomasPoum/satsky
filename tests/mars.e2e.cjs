@@ -135,7 +135,7 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
     jet.start();
     jet.pose(up, forward, floor, pos, quat);
     // Viser l'horizon visible, sous l'horizontale, et garder la consigne au passage de la crête.
-    jet.pointAt(forward.clone().addScaledVector(up,-.012).normalize(),quat);
+    jet.pointAt(forward.clone().addScaledVector(up,-.012).normalize());
     let minHeight = Infinity, minCamera = Infinity, peak = 0, topSpeed = 0, measuredKmh = 0;
     const previous = new THREE.Vector3();
     for (let i = 0; i < 1200; i++) {
@@ -152,7 +152,9 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
     const ridge = {minHeight, minCamera, peak:peak-mean, topSpeed, measuredKmh, x:up.x,
       endAltitude:(jet.radius-mean)*1000, endHeight:jet.clearance, tangent:up.dot(forward)};
     const flat = () => mean;
-    const steps = [];
+    const steps = [], heldCameraErrors = [];
+    const lastView = new THREE.Quaternion(), cameraForward = new THREE.Vector3(), delta = new THREE.Vector3();
+    let maxCameraRate=0, maxCameraAcceleration=0;
     // Le déplacement entre deux positions doit rejoindre le rayon visé, même souris immobile.
     for (const [kmh,dt] of [[330,1/30],[2400,1/120]]) {
       jet.start();
@@ -163,12 +165,22 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
       for (let t=0;t<20;t+=dt) step();
       for (const [yaw,pitch] of [[.62,.25],[-1.12,-.16]]) {
         const direction = forward.clone().applyAxisAngle(up,-yaw).multiplyScalar(Math.cos(pitch)).addScaledVector(up,Math.sin(pitch));
-        jet.pointAt(direction,quat);
+        jet.pointAt(direction);
         const errors = [];
+        let lastRate=0;
         for (let i=1;i<=Math.round(1.5/dt);i++) {
           previous.copy(up).multiplyScalar(jet.radius);
           step();
-          const delta = pos.copy(up).multiplyScalar(jet.radius).sub(previous);
+          delta.copy(up).multiplyScalar(jet.radius).sub(previous);
+          lastView.copy(quat);
+          jet.pose(up,forward,flat,pos,quat,true,dt);
+          const rate=lastView.angleTo(quat)/dt;
+          maxCameraRate=Math.max(maxCameraRate,rate);
+          maxCameraAcceleration=Math.max(maxCameraAcceleration,Math.abs(rate-lastRate)/dt);
+          lastRate=rate;
+          if (i===Math.round(1.5/dt)) {
+            heldCameraErrors.push(cameraForward.set(0,0,-1).applyQuaternion(quat).angleTo(direction));
+          }
           if ([.1,.5,1.5].some(t => i===Math.round(t/dt))) errors.push(delta.angleTo(direction));
         }
         steps.push(errors);
@@ -177,8 +189,10 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
     const height=jet.targetAltitude, reached=(jet.radius-mean)*1000, speed=jet.speed*3.6;
     // Reprendre le palier après un piqué volontaire, sans repartir vers la précédente consigne.
     const horizon=forward.clone().addScaledVector(up,-.034).normalize();
-    jet.pointAt(horizon,quat);
+    jet.pointAt(horizon);
     jet.fly(.05,up,forward,flat,0,0,0,false,false);
+    const entryPitch=jet.flightPath.dot(up);
+    for (let i=0;i<30;i++) jet.fly(.05,up,forward,flat,0,0,0,false,false);
     const levelPitch=jet.flightPath.dot(up);
     for (let i=0;i<240;i++) jet.fly(.05,up,forward,flat,0,0,0,false,false);
     const level=(jet.radius-mean)*1000;
@@ -194,7 +208,19 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
     jet.fly(.05,up,forward,flat,-1,-1,-1,false,true);
     const slower=jet.speed*3.6<speed, lowerTarget=jet.targetKmh<upper, descending=jet.targetAltitude<height;
     jet.setSpeed(0);
-    return {...ridge,steps,level,height,reached,levelPitch,lookDrift,cameraRange,upper,slower,lowerTarget,descending,lower:jet.targetKmh};
+    const lower=jet.targetKmh;
+    let keyTurnLag=0;
+    for (const cockpit of [false,true]) {
+      jet.start(); up.set(0,1,0); forward.set(0,0,-1);
+      if (cockpit) jet.toggle();
+      jet.pose(up,forward,flat,pos,quat);
+      for (let i=0;i<180;i++) {
+        jet.fly(1/30,up,forward,flat,0,1,0,false,false);
+        jet.pose(up,forward,flat,pos,quat,true,1/30);
+        keyTurnLag=Math.max(keyTurnLag,cameraForward.set(0,0,-1).applyQuaternion(quat).angleTo(forward));
+      }
+    }
+    return {...ridge,steps,heldCameraErrors,maxCameraRate,maxCameraAcceleration,keyTurnLag,level,height,reached,entryPitch,levelPitch,lookDrift,cameraRange,upper,slower,lowerTarget,descending,lower};
   });
   expect(flight.minHeight).toBeGreaterThanOrEqual(.1 - 1e-9);
   expect(flight.minCamera).toBeGreaterThan(.003);
@@ -204,7 +230,13 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
   expect(flight.endHeight).toBeCloseTo(.6, 3);
   expect(flight.height).toBeCloseTo(flight.reached,2);
   expect(flight.level).toBeCloseTo(flight.reached,2);
-  expect(Math.abs(flight.levelPitch)).toBeLessThan(.001);
+  expect(flight.entryPitch).toBeGreaterThan(-.16);
+  expect(flight.entryPitch).toBeLessThan(-.015);
+  expect(Math.abs(flight.levelPitch)).toBeLessThan(.01);
+  expect(flight.maxCameraRate).toBeLessThan(2.76);
+  expect(flight.maxCameraAcceleration).toBeLessThan(150);
+  expect(flight.keyTurnLag).toBeLessThan(.02);
+  for (const error of flight.heldCameraErrors) expect(error).toBeLessThan(.002);
   expect(flight.measuredKmh).toBeCloseTo(2400, 0);
   expect(flight.topSpeed).toBeCloseTo(2400, 4);
   expect(flight.topSpeed).toBeLessThanOrEqual(2400);

@@ -164,14 +164,14 @@ input[type=range]:disabled{opacity:.4}
     <input id="flightAltitude" type="number" min="-9000" max="30000" step="1">
     <label for="flightSpeed">Vitesse de croisière <output id="flightSpeedOut" for="flightSpeed">330 km/h</output></label>
     <input id="flightSpeed" type="range" min="120" max="2400" step="10" value="330">
-    <p>Pointez le cercle blanc dans la direction à prendre. Le repère jaune montre la trajectoire du jet et rejoint le cercle. Pointez plus haut pour monter, plus bas pour descendre. Visez ensuite l’horizon pour garder l’altitude atteinte. Le jet franchit les crêtes avec 100 m de marge, puis retrouve son palier.</p>
+    <p>Déplacez le cercle blanc vers le point du paysage à rejoindre. La caméra le suit en douceur. Le repère jaune montre la trajectoire du jet et rejoint le cercle. Pointez plus haut pour monter, plus bas pour descendre. Visez ensuite l’horizon pour garder l’altitude atteinte. Le jet franchit les crêtes avec 100 m de marge, puis retrouve son palier.</p>
     <p>La molette règle le zoom en vue extérieure et la vitesse en cockpit. Alt + molette règle aussi la vitesse en vue extérieure.</p>
     <p>Avec les flèches ou le joystick, gauche et droite font virer, haut et bas règlent la vitesse. R monte, F descend. Maintenez Maj pour accélérer ou Espace pour ralentir.</p>
   </section>
   <div id="cameraPanel" class="sheet" hidden>
     <div class="sheetHead"><h2>Caméra</h2><button class="close" aria-label="Fermer" data-close>×</button></div>
     <button class="b" id="bRoverView" title="Changer de vue (C)">Vue cockpit</button>
-    <p id="flightCameraHelp" hidden>Maintenez C et bougez la souris pour regarder autour du jet. Relâchez C pour reprendre le pilotage. Un appui bref change de vue. Vous pouvez aussi glisser avec le bouton droit ou avec un doigt. En vue extérieure, la molette ou le pincement règle le zoom.</p>
+    <p id="flightCameraHelp" hidden>Cliquez dans le ciel pour pouvoir tourner sans limite avec la souris. Échap libère le pointeur. Maintenez C et bougez la souris pour regarder autour du jet. Relâchez C pour reprendre le pilotage. Un appui bref change de vue. Vous pouvez aussi glisser avec le bouton droit ou avec un doigt. En vue extérieure, la molette ou le pincement règle le zoom.</p>
     <label><input id="stableHorizon" type="checkbox"> Horizon stable en cockpit</label>
     <p id="driveHelp">Flèches ou joystick pour conduire. Maj accélère, V garde la vitesse et Espace freine. En vue extérieure, utilisez la molette ou pincez pour zoomer.</p>
   </div>
@@ -268,7 +268,7 @@ if (location.protocol === 'file:') {
   document.getElementById('bar').hidden = true;
   document.getElementById('fileHelp').hidden = false;
 } else {
-  import('./mars.js?v=28').catch(error => {
+  import('./mars.js?v=29').catch(error => {
     console.error(error);
     document.getElementById('loadMsg').textContent = 'Impossible de démarrer la 3D. Recharge la page ou essaie un autre navigateur.';
     document.getElementById('bar').hidden = true;
