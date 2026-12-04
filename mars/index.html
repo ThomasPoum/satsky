@@ -159,6 +159,8 @@ input[type=range]:disabled{opacity:.4}
     <div class="sheetHead"><h2>Réglages</h2><button class="close" aria-label="Fermer" data-close>×</button></div>
     <label><span>Terraformation</span><input id="sTerra" type="range" min="0" max="100" step="1" value="0"><b id="vTerra"></b></label>
     <label><span>Relief <b id="vEx"></b></span><input id="sEx" type="range" min="1" max="10" step="0.5" value="1"></label>
+    <label><input id="sGroundDetail" type="checkbox" aria-describedby="groundDetailHelp" checked> Grain du sol simulé</label>
+    <p id="groundDetailHelp">Hors couverture HiRISE, le jeu ajoute du sable et des pierres simulés autour de vous.</p>
     <label><span>Heure solaire au centre <b id="vSun"></b></span><input id="sSun" type="range" min="0" max="24" step="0.05"></label>
     <label><span>Saison <b id="vLs"></b></span><input id="sLs" type="range" min="0" max="359" step="1" value="70"></label>
     <div class="row">
@@ -227,7 +229,7 @@ input[type=range]:disabled{opacity:.4}
 <div id="joy" role="group" aria-label="Marcher" hidden><i></i></div>
 
 <div id="coverageKey" hidden>● Couverture photo HiRISE</div>
-<div id="credit">Relief : NASA MGS / MOLA et ESA / DLR / FU Berlin HRSC, assemblés par l'USGS (200 m par point) ; à Jezero, NASA/JPL/University of Arizona/USGS (HiRISE, 1 m). Terraformation : fiction. Couleur : <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a>, CC BY 4.0. Images de près : NASA/JPL/MSSS/The Murray Lab (CTX) et NASA/JPL/University of Arizona (HiRISE), via <a href="https://astro.arcgis.com/arcgis/rest/services/OnMars/HiRISE/MapServer?f=pjson" target="_blank" rel="noopener">Esri</a> (mosaïque jusqu’en 2018).</div>
+<div id="credit">Relief : NASA MGS / MOLA et ESA / DLR / FU Berlin HRSC, assemblés par l'USGS (200 m par point) ; à Jezero, NASA/JPL/University of Arizona/USGS (HiRISE, 1 m). Terraformation : fiction. Couleur : <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a>, CC BY 4.0. Images de près : NASA/JPL/MSSS/The Murray Lab (CTX) et NASA/JPL/University of Arizona (HiRISE), via <a href="https://astro.arcgis.com/arcgis/rest/services/OnMars/HiRISE/MapServer?f=pjson" target="_blank" rel="noopener">Esri</a> (mosaïque jusqu’en 2018). Grain du sol simulé d’après les photos de Curiosity et Perseverance (NASA/JPL-Caltech/ASU/MSSS).</div>
 
 <div id="load">
   <p id="loadMsg">Mars arrive…</p><div id="bar"><i></i></div>
@@ -244,7 +246,7 @@ if (location.protocol === 'file:') {
   document.getElementById('bar').hidden = true;
   document.getElementById('fileHelp').hidden = false;
 } else {
-  import('./mars.js?v=18').catch(error => {
+  import('./mars.js?v=21').catch(error => {
     console.error(error);
     document.getElementById('loadMsg').textContent = 'Impossible de démarrer la 3D. Recharge la page ou essaie un autre navigateur.';
     document.getElementById('bar').hidden = true;

@@ -8,7 +8,7 @@ import { buildTransportBody } from './transporteur.js';
 const LIGHT = {
   axles: [-2.25, 0, 2.25], halfWidth: 1.81, tireScale: 1, cruiseSpeed: 18, topSpeed: 40,
   accel: 7, boostAccel: 13, brake: 16, reverse: 8, steer: .55, steerRate: 3.1,
-  chase: .014, zoomMin: .0065, zoomMax: .080, eyeHeight: 3.38, eyeForward: -.42,
+  chase: .017, zoomMin: .0065, zoomMax: .080, eyeHeight: 3.38, eyeForward: -.42,
   lookHeight: 2.2, lookAhead: 1, dial: [.55,2.98,-1.30], dialScale: 1
 };
 const HEAVY = {
@@ -376,7 +376,8 @@ export function createRover(scene, type = 'light') {
         pos.copy(base).addScaledVector(normal, spec.lookHeight*.001 + this.distance * Math.sin(elevation))
           .addScaledVector(aim, -this.distance * Math.cos(elevation));
         pos.setLength(Math.max(pos.length(), ground(pos) + 0.001));
-        aim.copy(base).addScaledVector(normal, spec.lookHeight*.001).addScaledVector(forward, spec.lookAhead*.001);
+        // Viser un peu au-dessus du véhicule garde la route et les crêtes dans le cadre.
+        aim.copy(base).addScaledVector(normal, spec.lookHeight*.001 + 0.14*this.distance).addScaledVector(forward, spec.lookAhead*.001);
       }
       quat.setFromRotationMatrix(matrix.lookAt(pos, aim, camUp));
     }
