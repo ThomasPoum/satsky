@@ -1,8 +1,8 @@
 # SatSky
 
-Survole Mars à partir des cartes des missions spatiales, ou vise le ciel avec ton téléphone pour identifier les satellites qui passent. Les deux vues fonctionnent dans le navigateur.
+Explore Mars dans ton navigateur, à pied, en rover ou en jet. Les montagnes et les canyons que tu traverses prennent leur forme dans les cartes des missions spatiales.
 
-**[Explorer Mars en 3D](https://thomaspoum.github.io/satsky/mars/)** · **[Observer les satellites](https://thomaspoum.github.io/satsky/)**
+**[Explorer Mars en 3D](https://thomaspoum.github.io/satsky/mars/)** · **[Choisir un véhicule](#les-véhicules)**
 
 ## Mars en 3D
 
@@ -79,7 +79,7 @@ Si tu arrives vite, tu peux d’abord voir une image floue ou un versant plus li
 
 - **Le ciel et la lumière.** Le navigateur éclaire les pentes selon l’heure solaire et la saison choisies. Il calcule la brume de poussière et la lueur bleue près du Soleil couchant, et place lui-même les étoiles du décor. Dans **Réglages**, laisse **Relief** à **×1** pour garder les proportions verticales. En orbite, tu peux les exagérer jusqu’à ×10 pour faire ressortir les pentes.
 - **Les détails sous les roues.** Le jeu ajoute de petites variations de pente dans son calcul de lumière. De très près, le jeu ajoute aussi des textures tirées de photos de Curiosity, Perseverance et Ingenuity. La pente, le contraste de CTX et, là où elle existe, une mesure régionale de la façon dont le sol retient la chaleur (**TES**) guident le choix entre sable, gravier et dalles. Le jeu choisit où placer chaque caillou. Pour voir l’effet des textures de proximité, décoche **Grain du sol simulé** dans **Réglages**. [Mesures TES, NASA/PDS](https://pds-geosciences.wustl.edu/missions/mgs/tesspecial.html) · [Gravier photographié par Curiosity](https://science.nasa.gov/photojournal/gravel-covered-martian-surface/) · [Rides photographiées par Ingenuity](https://science.nasa.gov/photojournal/ingenuitys-view-of-sand-ripples-during-flight-70/)
-- **Les véhicules et la terraformation.** Le jet Alizé, les deux rovers pilotables, leurs traces et leur poussière viennent du jeu. Le curseur **Terraformation** démarre à zéro. Si tu le montes, l’eau remplit les bassins mesurés, d’abord dans Hellas et les plaines du nord. Les fleuves suivent un écoulement calculé sur les pentes MOLA. Les lacs, la végétation et l’océan boréal représentent un scénario de fiction. [Calcul des fleuves et des lacs](scripts/build-mars-water.py)
+- **La terraformation.** Le curseur **Terraformation** démarre à zéro. Si tu le montes, l’eau remplit les bassins mesurés, d’abord dans Hellas et les plaines du nord. Les fleuves suivent un écoulement calculé sur les pentes MOLA. Les lacs, la végétation et l’océan boréal représentent un scénario de fiction. [Calcul des fleuves et des lacs](scripts/build-mars-water.py)
 
 ### Partir explorer
 
@@ -96,9 +96,7 @@ Ces deux captures montrent SatSky avec le **relief à ×1**. À gauche, on vole 
 | Mode | Commandes utiles |
 |---|---|
 | **Vue libre** | Glisse pour te déplacer, zoome avec la molette ou pince l’écran. Le clic droit ou deux doigts font tourner la vue autour du point visé. Maj + glisser permet de regarder autour de soi. Au clavier, ZQSD ou WASD déplacent la caméra, R et F la montent et la descendent. |
-| **À pied** | Glisse pour tourner la tête. Marche avec les flèches, ZQSD/WASD ou le joystick tactile. Un clic sur le terrain t’y conduit. **Repartir** te ramène en orbite. |
-| **Rover léger ou transporteur** | Conduis avec les flèches ou le joystick. Maj accélère, Espace freine, V maintient la vitesse. C passe du cockpit à la vue extérieure. |
-| **Jet Alizé** | Clique dans le ciel et déplace le cercle blanc vers le paysage à rejoindre. Le repère jaune montre la trajectoire du jet. Vise l’horizon pour tenir ton altitude. Échap libère la souris. Si le navigateur refuse la capture, glisse avec le bouton gauche. Sur écran tactile, le joystick fait virer et règle la vitesse. **Pilotage** règle l’altitude et la vitesse de croisière. |
+| **À pied** | Glisse pour tourner la tête. Marche avec les flèches, ZQSD/WASD ou le joystick tactile. Un clic sur le terrain t’y conduit. **Repartir** te ramène à la vue libre au-dessus du terrain. |
 
 <details>
 <summary>Retrouver les données et les scripts de préparation</summary>
@@ -125,92 +123,38 @@ SatSky dessine Mars avec three.js. [Licence MIT](mars/three.LICENSE)
 
 </details>
 
-## Observer les satellites
+## Les véhicules
 
-Ouvre la vue Satellites sur ton téléphone. Tu peux aussi l’ajouter à l’écran d’accueil.
+Dans **Explorer → Les plus beaux sites**, choisis un paysage. **Voler en jet** te place en vol. Pour prendre un rover, choisis **Se poser ici**, puis ton véhicule et **Partir de ce site**. Pour changer de véhicule ou de lieu, clique sur **Repartir**. Tu retrouves la vue libre, environ 20 km au-dessus du terrain.
 
-SatSky est une PWA sans serveur : elle récupère les orbites publiques, calcule la position de chaque satellite dans le téléphone et les superpose à l'image de la caméra, à l'endroit exact où ils se trouvent.
+| Rover léger · Cratère Gale | Transporteur · Delta de Jezero | Jet Alizé · Valles Marineris |
+|:---:|:---:|:---:|
+| [<img src="docs/mars-rover-leger.jpg" width="270" alt="Le rover léger à six roues sur le fond du cratère Gale, avec le mont Sharp à l’horizon.">](https://thomaspoum.github.io/satsky/docs/mars-rover-leger.jpg) | [<img src="docs/mars-transporteur.jpg" width="270" alt="Le transporteur à huit roues presque de profil, devant les buttes et les crêtes de Jezero.">](https://thomaspoum.github.io/satsky/docs/mars-transporteur.jpg) | [<img src="docs/mars-jet-alize.jpg" width="270" alt="Les ailes et les deux dérives d’Alizé vues d’en haut, avec les falaises de Valles Marineris en arrière-plan.">](https://thomaspoum.github.io/satsky/docs/mars-jet-alize.jpg) |
 
-<p>
-  <img src="docs/visee.png" width="200" alt="Visée : un satellite dans le réticule, l'anneau de verrouillage se remplit">
-  <img src="docs/verrouille.png" width="200" alt="Cible verrouillée : trajectoire du passage, mini-globe de l'orbite">
-  <img src="docs/carte.png" width="200" alt="Carte du ciel avec le prochain passage de l'ISS">
-  <img src="docs/fiche.png" width="200" alt="Fiche de l'ISS : globe, orbite, contexte">
-</p>
+Clique sur une vignette pour ouvrir la capture en **1 920 × 1 080**. SatSky simule les véhicules, les traces de roues et la poussière. Le relief sous les roues et les ailes vient des cartes de Mars.
 
-<sub>Captures réalisées avec des données de démonstration.</sub>
+- **Le rover léger** a six roues, tourne court et freine vite. Prends-le pour suivre les contours d’une butte. Il atteint **144 km/h**.
+- **Le transporteur** a huit roues et une cabine plus haute. Il atteint **250 km/h** en plaine. Prévois plus de place pour tourner ou t’arrêter.
+- **Le jet Alizé** vole entre **120 et 2 400 km/h**. Suis un canyon à petite vitesse pour voir ses parois de côté, puis accélère pour rejoindre le suivant.
 
-### Ce que ça fait
+**Au volant d’un rover**, dirige-toi avec les flèches ou le joystick tactile. Maintiens **Maj** pour accélérer et appuie sur **Espace** pour freiner. Une fois en marche avant, appuie sur **V** ou touche **Régulateur** pour garder ta vitesse. Pour voir la route depuis le cockpit, appuie sur **C** ou ouvre **Caméra → Vue cockpit**.
 
-- **Visée en réalité augmentée** : caméra arrière, horizon, points cardinaux et hauteurs. Les satellites sont colorés selon qu'ils sont **visibles à l'œil nu** (ambre), éclairés mais avec un ciel trop clair (bleu) ou dans l'ombre de la Terre (gris).
-- **Verrouillage automatique** : garde un satellite 2 s dans le réticule, un anneau se remplit, puis la cible se verrouille avec une vibration. Pendant la visée, seul son nom s'affiche, pour garder la vue dégagée. Vise un autre satellite et le précédent se libère. « Lâcher » efface la fiche et la trajectoire en fondu. Tu peux aussi toucher un satellite ou le chercher dans la liste.
-- **Trajectoire et orbite dans le ciel** : le passage se dessine depuis la position actuelle, avec des repères de minutes, la culmination et l'heure de coucher. Une flèche indique la direction du satellite. L'orbite complète se projette aussi dans le ciel : en ambre au-dessus de l'horizon, en pointillés bleus « à travers le sol » en dessous. Si le satellite est hors champ, une flèche indique où tourner.
-- **Orbite sur un globe** : le mini-globe montre l'orbite autour de la Terre, ta position, le satellite et la nuit en cours.
-- **Contexte** : pays ou opérateur, date et lieu de lancement, type d'orbite, résumé de la mission, science et enjeux pour une quarantaine de familles (stations, Hubble, Starlink, GPS, Galileo, météo, Copernicus, débris…), plus un extrait de Wikipédia quand il existe.
-- **Carte du ciel** : vue de dessus, tournée selon la boussole, pour quand on n'a pas envie de lever le bras.
-- **Hors ligne** : l'app et les dernières orbites restent en cache.
-
-### Comment la visée reste stable
-
-Les capteurs d'un téléphone sont bruités, et la boussole est la plus mauvaise quand on tient le téléphone à la verticale, justement pour viser. SatSky combine :
-
-1. **Quaternions** pour représenter l'orientation, plutôt que trois angles : pas de saut au passage 359°/0°, et pas d'instabilité quand le téléphone est vertical.
-2. **Filtre « 1 € »** ([Casiez et al., CHI 2012](https://cristal.univ-lille.fr/~casiez/1euro/)) : lissage fort quand le téléphone est presque immobile, pour tuer le tremblement, et réactif dès qu'on bouge.
-3. **Fusion gyroscope et boussole, sur iOS comme sur Android** : le gyroscope, fluide et sans sauts, pilote le mouvement. La boussole (`webkitCompassHeading` sur iOS, `deviceorientationabsolute` sur Android), juste mais bruitée, ne fait que recaler le nord, lentement. Ses sursauts de plus de 20° sont ignorés s'ils durent moins de 1,5 s, et elle n'est pas écoutée quand on vise près du zénith, où le cap bascule.
-4. **Rendu à 60 images/s découplé des capteurs**, avec une position des satellites extrapolée entre deux calculs SGP4.
-5. **Visée « aimantée »** : la cible acquise reste prioritaire tant qu'elle est proche du centre, et une perte brève (moins de 0,4 s) met le verrouillage en pause au lieu de le remettre à zéro.
-
-Un réglage « Correction du nord » permet de recaler la boussole sur un repère connu, comme la Lune, et un autre ajuste le champ de vision de la caméra.
-
-### Données d'orbite : un miroir plutôt que 1 000 téléphones
-
-CelesTrak limite les gros groupes (Starlink, Active) et renvoie une erreur HTTP 403 quand on les retélécharge trop souvent. Si chaque téléphone allait directement chez CelesTrak, Starlink finissait bloqué.
-
-La GitHub Action `Orbites (miroir CelesTrak)` télécharge donc chaque groupe **une fois toutes les 4 heures**, poliment, et les publie sur la branche `data`, sans historique. L'app lit ce miroir en premier, puis CelesTrak en secours, puis son cache local.
-
-Les gros groupes sont préparés par tranches et le calcul SGP4 est étalé sur plusieurs images (environ 6 ms par image). La visée reste fluide même avec les quelque 9 000 satellites Starlink.
+**Pour piloter à la souris**, clique dans le ciel et déplace le cercle blanc vers le passage que tu veux suivre. Le repère jaune indique où va le jet. Vise l’horizon pour garder ton altitude. **Échap** libère la souris. Si ton navigateur refuse de la capturer, garde le bouton gauche enfoncé pour piloter. Sur écran tactile, le joystick fait virer et règle la vitesse. **Pilotage** règle la vitesse et l’altitude de croisière. [Conduite des rovers](mars/rover.js) · [Pilotage d’Alizé](mars/jet.js)
 
 ## Lancer en local
 
 ```bash
 npm install
-npm run serve          # http://localhost:8765
+npm run serve
 ```
 
-La caméra, la boussole et le GPS demandent du **HTTPS** sur mobile. Pour tester sur ton téléphone, ouvre un tunnel, par exemple `cloudflared tunnel --url http://localhost:8765`.
+Ouvre [Mars sur ton ordinateur](http://localhost:8765/mars/).
 
 ## Tests
 
 ```bash
-npm test               # tests unitaires (node:test) : Soleil, ombre, quaternions, filtre, projection, TLE, orbites, contexte
-npm run test:e2e       # tests de bout en bout (Playwright, réseau simulé) : verrouillage, changement de cible,
-                       # libération, tremblement, liste, fiche, carte, secours CelesTrak, fluidité avec 9 000 satellites
+npm test
+npm run test:e2e
 ```
 
-Les deux suites tournent dans GitHub Actions à chaque push.
-
-## Organisation
-
-| Fichier | Rôle |
-|---|---|
-| `index.html` | Interface, rendu canvas, capteurs, animations |
-| `core.js` | Calculs purs partagés avec les tests : Soleil, ombre, quaternions, filtre, projection, orbites |
-| `kb.js` | Contexte éditorial des satellites, codes pays et sites de lancement |
-| `land.js` | Contours des continents pour le globe (Natural Earth 110m) |
-| `satellite.min.js` | [satellite.js](https://github.com/shashwatak/satellite-js) 5.0.0, propagation SGP4 |
-| `sw.js`, `manifest.webmanifest` | PWA : installation et cache hors ligne |
-| `scripts/fetch-tle.mjs` | Miroir des orbites, lancé toutes les 4 h par GitHub Actions |
-| `tests/` | Tests unitaires et de bout en bout |
-
-## Données et crédits
-
-- Orbites (TLE) et catalogue des objets : [CelesTrak](https://celestrak.org). Les orbites passent par un miroir rafraîchi toutes les 4 h et restent 3 h en cache sur le téléphone ; le catalogue reste 30 jours en cache.
-- Extraits encyclopédiques : [Wikipédia](https://fr.wikipedia.org), sous licence CC BY-SA, avec un lien vers chaque article.
-- Contours des continents : [Natural Earth](https://www.naturalearthdata.com), domaine public, via world-atlas.
-- Propagation : satellite.js (MIT).
-
-## Limites connues
-
-- La précision dépend de la boussole du téléphone : quelques degrés en général, davantage près d'objets métalliques ou d'une coque aimantée.
-- Le champ de vision de la caméra varie selon les modèles : ajuste-le dans les réglages si les points glissent quand tu tournes.
-- Les orbites ont quelques heures : une précision de l'ordre de la seconde d'arc n'est pas le but.
+GitHub Actions lance les deux suites à chaque push.
