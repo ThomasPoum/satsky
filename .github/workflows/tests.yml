@@ -8,6 +8,12 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci || npm install
-      - run: npm test
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      - name: Tests (budget de 30 s)
+        run: |
+          SECONDS=0
+          trap 'echo "Tests en ${SECONDS} s (budget de 30 s)"' EXIT
+          timeout 30s bash -e -c '
+            npm test
+            npm run test:e2e -- --fully-parallel --workers=3 --reporter=list
+          '
