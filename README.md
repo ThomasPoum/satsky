@@ -1,5 +1,7 @@
 # SatSky
 
+**Français** · [English](README.en.md)
+
 Explore Mars dans ton navigateur, à pied, en rover, en barge ou en jet. Les montagnes et les canyons que tu traverses prennent leur forme dans les cartes des missions spatiales.
 
 **[Explorer Mars en 3D](https://thomaspoum.github.io/satsky/mars/)** · **[Choisir un véhicule](#les-véhicules)**
@@ -89,7 +91,7 @@ Si tu arrives vite, tu peux d’abord voir une image floue ou un versant plus li
 
 Ces deux captures montrent SatSky avec le **relief à ×1**. À gauche, on vole à environ **7 km** au-dessus du terrain. Les photos CTX donnent leur dessin aux couches claires et sombres du premier plan. À droite, on longe le rebord de la caldeira à environ **15 km** au-dessus du terrain. Clique sur une vue pour l’agrandir.
 
-1. **Choisis un paysage.** Ouvre **Explorer → Les plus beaux sites**. Essaie **Candor Chasma** pour ses falaises, **Delta de Jezero** pour le relief fin ou **Sommet d’Olympus Mons** pour ses dépressions volcaniques. La fiche donne la position et distingue la finesse de la photo de celle du relief. **Voir en orbite** t’emmène au-dessus du site. **Voler en jet** te place en vol. Pour partir à pied ou en rover, clique sur **Se poser ici**, choisis ton mode de déplacement, puis **Partir de ce site**. Pour partir ailleurs, utilise **Se poser** depuis le globe et touche ton point de départ.
+1. **Choisis un paysage.** Ouvre **Explorer → Les plus beaux sites**. Essaie **Candor Chasma** pour ses falaises, **Delta de Jezero** pour le relief fin ou **Sommet d’Olympus Mons** pour ses dépressions volcaniques. La fiche donne la position et distingue la finesse de la photo de celle du relief. **Voir en orbite** t’emmène au-dessus du site. **Voler en jet** te place en vol. **Se poser ici** te conduit au quai, où tu peux choisir un véhicule ou **Partir à pied**. Pour partir ailleurs, utilise **Se poser** depuis le globe et touche ton point de départ.
 2. **Trouve une bande HiRISE.** Dans **Explorer**, coche **Voir les zones HD sur le globe**. Les bandes turquoise indiquent où chercher. **HD la plus proche** sonde les images autour du point visé et vérifie qu’une photo couvre le lieu proposé. Quand tu es au sol, **Destination** permet aussi de chercher autour de toi ou de suivre un de tes repères.
 3. **Garde une trace de ta visite.** Dans **Outils → Repères**, pose et nomme tes propres points. Le navigateur les conserve sur cet appareil. Avec **Mesurer**, clique sur deux endroits ou enchaîne plusieurs étapes. La distance suit la courbe de la planète sur une sphère de rayon **3 389,5 km**. Le dénivelé donne l’altitude du dernier point moins celle du premier.
 
@@ -125,11 +127,15 @@ SatSky dessine Mars avec three.js. [Licence MIT](mars/three.LICENSE)
 
 ## Les véhicules
 
-Dans **Explorer → Les plus beaux sites**, choisis un paysage. **Voler en jet** te place en vol. Pour prendre un rover ou la barge, choisis **Se poser ici**, puis ton véhicule et **Partir de ce site**. Pour changer de véhicule ou de lieu, clique sur **Repartir**. Tu retrouves la vue libre, environ 20 km au-dessus du terrain.
+Au quai, les quatre véhicules sont à la même échelle. Touche un engin ou utilise les flèches pour passer de l’un à l’autre et voir sa vitesse de pointe. **Inspecter** te laisse tourner autour de la coque et zoomer à la molette ou avec deux doigts. Choisis **Embarquer** pour partir. Au sol, **Destination → Rejoindre le quai** permet de changer de véhicule. **Repartir** te ramène à la vue libre, environ 20 km au-dessus du terrain.
 
-| Rover léger · Cratère Gale | Transporteur · Delta de Jezero | Jet Alizé · Valles Marineris |
-|:---:|:---:|:---:|
-| [<img src="docs/mars-rover-leger.jpg" width="270" alt="Le rover léger à six roues sur le fond du cratère Gale, avec le mont Sharp à l’horizon.">](https://thomaspoum.github.io/satsky/docs/mars-rover-leger.jpg) | [<img src="docs/mars-transporteur.jpg" width="270" alt="Le transporteur à huit roues presque de profil, devant les buttes et les crêtes de Jezero.">](https://thomaspoum.github.io/satsky/docs/mars-transporteur.jpg) | [<img src="docs/mars-jet-alize.jpg" width="270" alt="Les ailes et les deux dérives d’Alizé vues d’en haut, avec les falaises de Valles Marineris en arrière-plan.">](https://thomaspoum.github.io/satsky/docs/mars-jet-alize.jpg) |
+| Rover léger · Cratère Gale | Transporteur · Delta de Jezero |
+|:---:|:---:|
+| [<img src="docs/mars-rover-leger.jpg" width="440" alt="Le rover léger à six roues sur le fond du cratère Gale, avec le mont Sharp à l’horizon.">](https://thomaspoum.github.io/satsky/docs/mars-rover-leger.jpg) | [<img src="docs/mars-transporteur.jpg" width="440" alt="Le transporteur à huit roues presque de profil, devant les buttes et les crêtes de Jezero.">](https://thomaspoum.github.io/satsky/docs/mars-transporteur.jpg) |
+
+| Barge de 240 m · Vol au ras du sol | Jet Alizé · Valles Marineris |
+|:---:|:---:|
+| [<img src="docs/mars-barge.jpg" width="440" alt="La barge survole la plaine, ses deux proues à gauche. Son ombre s’étend sous la coque et la poupe soulève de la poussière.">](https://thomaspoum.github.io/satsky/docs/mars-barge.jpg) | [<img src="docs/mars-jet-alize.jpg" width="440" alt="Les ailes et les deux dérives d’Alizé vues d’en haut, avec les falaises de Valles Marineris en arrière-plan.">](https://thomaspoum.github.io/satsky/docs/mars-jet-alize.jpg) |
 
 Clique sur une vignette pour ouvrir la capture en **1 920 × 1 080**. SatSky simule les véhicules, les traces de roues et la poussière. Le relief sous les roues et les ailes vient des cartes de Mars.
 
