@@ -8,9 +8,9 @@ Survole Mars à partir des cartes des missions spatiales, ou vise le ciel avec t
 
 Tu peux suivre les falaises de Valles Marineris, survoler le delta où Perseverance a atterri, puis choisir un point sur Mars et t’y poser. Les sondes ont mesuré les hauteurs et photographié la surface. SatSky combine ces données pour te montrer le paysage depuis un endroit où aucune caméra ne s’est forcément tenue. [Explorer Mars dans le navigateur](https://thomaspoum.github.io/satsky/mars/)
 
-[![Depuis SatSky, une crête éclairée coupe le premier plan. Une succession de vallées et de hauts plateaux se prolonge à l’horizon.](docs/mars-panorama-valles.jpg)](docs/mars-panorama-valles.jpg)
+[![Dans SatSky, une longue paroi striée de ravines s’éloigne vers la gauche. La brume laisse deviner le fond du canyon.](docs/mars-panorama-valles.png)](https://thomaspoum.github.io/satsky/docs/mars-panorama-valles.png)
 
-*En survol à l’ouest de Valles Marineris, vers 7,49° S, 93,82° O. La lumière rasante révèle le bord des plateaux. La caméra survole le terrain à environ 5 km, avec le relief à son échelle réelle (×1).*
+*Valles Marineris, 11,9° S, 64,5° O. Il est 11 h 10, heure solaire locale. À 8,2 km au-dessus du terrain, on distingue les crêtes qui séparent les ravines. [Ouvrir la capture en pleine définition (2 932 × 1 458 pixels)](https://thomaspoum.github.io/satsky/docs/mars-panorama-valles.png).*
 
 ### Le mont Sharp à hauteur de rover
 
