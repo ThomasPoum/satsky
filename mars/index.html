@@ -176,6 +176,7 @@ input[type=range]:disabled{opacity:.4}
     <p id="flightCameraHelp" hidden>Cliquez dans le ciel pour piloter. Échap libère la souris. Si le navigateur refuse de la capturer, gardez le bouton gauche enfoncé pour piloter et relâchez-le pour replacer la souris. Maintenez C et bougez la souris pour regarder autour du jet. Relâchez C pour reprendre le pilotage. Un appui bref change de vue. Vous pouvez aussi glisser avec le bouton droit ou avec un doigt. En vue extérieure, la molette ou le pincement règle le zoom.</p>
     <label><input id="stableHorizon" type="checkbox"> Horizon stable en cockpit</label>
     <p id="driveHelp">Flèches ou joystick pour conduire. Maj accélère, V garde la vitesse et Espace freine. En vue extérieure, utilisez la molette ou pincez pour zoomer.</p>
+    <p id="bargeHelp" hidden>La barge suit le relief. Maintenez ↑ pour avancer et ajoutez Maj pour atteindre 1 800 km/h. Sur écran tactile, poussez le joystick à fond. V garde la vitesse, Espace freine et C change de vue.</p>
   </div>
   <div id="panel" hidden>
     <div class="sheetHead"><h2>Réglages</h2><button class="close" aria-label="Fermer" data-close>×</button></div>
@@ -215,6 +216,7 @@ input[type=range]:disabled{opacity:.4}
       <label><input type="radio" name="vehicle" value="foot" checked> À pied</label>
       <label><input type="radio" name="vehicle" value="light"> Rover léger <small>6 roues · 144 km/h</small></label>
       <label><input type="radio" name="vehicle" value="heavy"> Transporteur <small>8 roues · 250 km/h</small></label>
+      <label><input type="radio" name="vehicle" value="barge"> Barge <small>240 m · 1 800 km/h</small></label>
       <label><input type="radio" name="vehicle" value="jet"> Jet Alizé <small>120 à 2 400 km/h</small></label>
     </fieldset>
     <p id="tHint"></p>
@@ -270,7 +272,7 @@ if (location.protocol === 'file:') {
   document.getElementById('bar').hidden = true;
   document.getElementById('fileHelp').hidden = false;
 } else {
-  import('./mars.js?v=30').catch(error => {
+  import('./mars.js?v=31').catch(error => {
     console.error(error);
     document.getElementById('loadMsg').textContent = 'Impossible de démarrer la 3D. Recharge la page ou essaie un autre navigateur.';
     document.getElementById('bar').hidden = true;

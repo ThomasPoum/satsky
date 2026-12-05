@@ -3,9 +3,10 @@
 import * as THREE from './three.module.min.js';
 
 import { createRover } from './rover.js';
+import { createBarge } from './barge.js';
 import { RoverTiles, WHEELS, SCENERY } from './rover-tiles.js';
 import { createJet } from './jet.js?v=29';
-import { createVehicleDust } from './vehicle-dust.js?v=2';
+import { createVehicleDust } from './vehicle-dust.js?v=3';
 
 const R = 3389.5, DEG = Math.PI / 180;
 const SEG = 48;            // segments par côté de tuile
@@ -1271,7 +1272,7 @@ const roverTiles = new RoverTiles(MAXL, R);
 let onRover = false, looking = false, lastMotion = 0;
 const landscapePos = new THREE.Vector3();
 function updateRoverTiles() {
-  const active = driving && !flyingJet() && walk.on && walk.trans?.kind !== 'up', wasLooking = looking, plan = roverTiles.version;
+  const active = driving && !airborneVehicle() && walk.on && walk.trans?.kind !== 'up', wasLooking = looking, plan = roverTiles.version;
   if (active) {
     if (!onRover || walk.trans || Math.abs(activeVehicle.speed) > .3) lastMotion = simT;
     roverTiles.update(walk.up, walk.fwd, activeVehicle.speed);
@@ -1465,7 +1466,7 @@ function selectTiles() {
     buildQueue.sort((a, b) => a.bk - b.bk);
   }
   let bi = 0;
-  const budgetMs = onRover ? 3 : 7;
+  const budgetMs = onRover || onBarge() ? 3 : 7;
   for (const t0 = performance.now(); bi < buildQueue.length && performance.now() - t0 < budgetMs;) buildQueue[bi++].build();
   if (frame % 30 === 0) for (const r of roots) dropIdle(r);
   if (frame % 120 === 0) {
@@ -1685,6 +1686,8 @@ const walk = {
 const wP = new THREE.Vector3(), wL = new THREE.Vector3(), wR = new THREE.Vector3(), wU = new THREE.Vector3(), wQ = new THREE.Quaternion();
 let activeVehicle, driving = false;
 const flyingJet = () => driving && activeVehicle.kind === 'jet';
+const onBarge = () => driving && activeVehicle.kind === 'barge';
+const airborneVehicle = () => flyingJet() || onBarge();
 const mouseRay = new THREE.Vector3();
 const mouseAxes = new THREE.Quaternion();
 function clearFlightAim() { if (flyingJet()) activeVehicle.clearAim(); }
@@ -1694,7 +1697,7 @@ const vehicleChoice = $('vehicleChoice');
 const vehiclePref = 'satsky.mars.vehicle';
 try {
   const saved = localStorage.getItem(vehiclePref);
-  if (['light', 'heavy', 'foot', 'jet'].includes(saved)) vehicleChoice.querySelector(`[value="${saved}"]`).checked = true;
+  for (const option of vehicleChoice.elements) if (option.value === saved) option.checked = true;
 } catch { /* La conduite reste disponible sans stockage. */ }
 vehicleChoice.onchange = e => {
   try { localStorage.setItem(vehiclePref, e.target.value); } catch { /* Choix gardé pour la visite. */ }
@@ -1704,10 +1707,12 @@ const groundUnder = (v, ex) => groundR(latOf(v), lonOf(v), ex);
 const dustSources = [new THREE.Vector3(), new THREE.Vector3()], dustRight = new THREE.Vector3();
 let vehicleDust;
 function updateVehicleDust(dt) {
-  const jet = flyingJet(), speed = activeVehicle.speed;
-  let strength = Math.abs(speed) < .35 ? 0 : 1 - smooth(0, .8, shared.uWet.value);
+  const jet = flyingJet(), barge = onBarge(), speed = activeVehicle.speed;
+  let strength = !barge && Math.abs(speed) < .35 ? 0 : 1 - smooth(0, .8, shared.uWet.value);
   if (jet) strength *= (1 - smooth(.060, .110, activeVehicle.clearance)) * .65;
+  if (barge) strength *= 1 - smooth(.045,.100,activeVehicle.clearance);
   if (strength && shared.uWet.value && heightAt(latOf(walk.up), lonOf(walk.up)) <= shared.uSea.value) strength = 0;
+  if (barge) activeVehicle.setSurfaceDust(strength);
   if (strength) {
     vehicleDust ??= createVehicleDust(scene, coarse);
     if (jet) {
@@ -1720,7 +1725,7 @@ function updateVehicleDust(dt) {
     } else activeVehicle.dustContacts(dustSources);
   }
   vehicleDust?.update(dt, dustSources, walk.up, walk.fwd, speed, jet ? 8 : activeVehicle.dustScale,
-    strength, smooth(-.10, .35, walk.up.dot(shared.uSun.value)));
+    barge ? strength*.72 : strength, smooth(-.10, .35, walk.up.dot(shared.uSun.value)),barge);
 }
 /** Pose au sol (position et orientation) au rayon r, d'après walk.up, walk.fwd, walk.pitch. */
 function walkPose(r, outP, outQ) {
@@ -1747,8 +1752,14 @@ function land(lat, lon, vehicle = false) {
   activeVehicle?.stop();
   driving = !!vehicle;
   if (driving) {
-    const type = vehicle === 'jet' || vehicle === 'heavy' ? vehicle : 'light';
-    if (!vehicles.has(type)) vehicles.set(type,type === 'jet' ? createJet(scene,R) : createRover(scene,type));
+    const type = ['jet','heavy','barge'].includes(vehicle) ? vehicle : 'light';
+    if (!vehicles.has(type)) {
+      let model;
+      if (type === 'barge') model = createBarge(scene,camera,shared.uSun.value);
+      else if (type === 'jet') model = createJet(scene,R);
+      else model = createRover(scene,type);
+      vehicles.set(type,model);
+    }
     activeVehicle = vehicles.get(type);
     activeVehicle.start(); activeVehicle.stableHorizon = $('stableHorizon').checked;
   }
@@ -1801,7 +1812,7 @@ function dropGround() {
 function walkLook(dx, dy) {
   if (!walk.on || walk.trans) return;
   if (driving) {
-    const flightDeck = flyingJet() && activeVehicle.cockpit;
+    const flightDeck = airborneVehicle() && activeVehicle.cockpit;
     const yaw = activeVehicle.yaw - dx;
     activeVehicle.yaw = flightDeck ? clamp(yaw, -1.65, 1.65) : yaw;
     const pitch = activeVehicle.pitch + (activeVehicle.cockpit ? -dy : dy);
@@ -1823,7 +1834,8 @@ function walkByInput(dt) {
       const climb = Number(keys.has('KeyR') || keys.has('PageUp')) - Number(keys.has('KeyF') || keys.has('PageDown'));
       activeVehicle.fly(dt, walk.up, walk.fwd, groundUnder, clamp(f, -1, 1), steer,
         climb, boost, keys.has('Space'));
-    } else activeVehicle.drive(dt, walk.up, walk.fwd, walk.eye, f, steer, boost, keys.has('Space'));
+    } else activeVehicle.drive(dt, walk.up, walk.fwd, walk.eye, f, steer,
+      boost || (onBarge() && walk.joy.y>.85), keys.has('Space'));
     return;
   }
   const len = Math.hypot(f, r);
@@ -1875,8 +1887,8 @@ function groundCamera(dt) {
   if (!tr) {
     walkByInput(dt);
     if (driving) {
-      walk.eye = flyingJet() ? activeVehicle.radius : groundUnder(walk.up);
       activeVehicle.pose(walk.up, walk.fwd, groundUnder, camera.position, camera.quaternion, true, dt, terrainRevision, groundId);
+      walk.eye = airborneVehicle() ? activeVehicle.radius : groundUnder(walk.up);
       updateVehicleDust(dt);
       return;
     }
@@ -1895,7 +1907,7 @@ function groundCamera(dt) {
     else walkPose(g + walk.h, tP, tQ);
     camera.position.copy(tP).addScaledVector(wP.copy(tr.from).sub(tP), remaining(e, tr.from.distanceTo(tP)));
     camera.quaternion.copy(tr.fromQ).slerp(tQ, e);
-    if (s >= 1) { walk.trans = null; walk.eye = flyingJet() ? activeVehicle.radius : g + walk.h; syncGround(); }
+    if (s >= 1) { walk.trans = null; walk.eye = airborneVehicle() ? activeVehicle.radius : g + walk.h; syncGround(); }
   } else {
     const ex = tr.fromEx + (walk.prevEx - tr.fromEx) * e;
     setEx(ex);
@@ -1972,7 +1984,7 @@ function orbitCamera(dt) {
 let skyFar = 1e4;
 function finishCamera() {
   const ex = shared.uEx.value;
-  const flightAngle = flyingJet() && !walk.trans ? activeVehicle.fieldOfViewOffset : 0;
+  const flightAngle = airborneVehicle() && !walk.trans ? activeVehicle.fieldOfViewOffset : 0;
   camera.fov = (cssW < cssH ? 55 : 45) + flightAngle;
   focalPx = cssH * renderer.getPixelRatio() / (2 * Math.tan(camera.fov * DEG / 2));
   shared.uPix.value = 1 / focalPx;
@@ -1982,7 +1994,7 @@ function finishCamera() {
   if (walk.on) {
     const rMin = R - 9 * ex;
     camera.near = clamp(camAgl * 0.12, 0.0003, 3000);
-    if (flyingJet() && (!walk.trans || camAgl < 1)) camera.near = Math.min(camera.near, activeVehicle.cockpit ? .0002 : .003);
+    if (airborneVehicle() && (!walk.trans || camAgl < 1)) camera.near = Math.min(camera.near, activeVehicle.cockpit ? .0002 : .003);
     camera.far = Math.min(skyFar, Math.sqrt(Math.max(camDist * camDist - rMin * rMin, 0)) + Math.sqrt((R + 22 * ex) ** 2 - rMin * rMin));
   } else {
     camera.near = clamp(camAgl * 0.12, 0.006, 3000);
@@ -2560,7 +2572,8 @@ function syncGround() {
   $('bCamera').hidden = !ready;
   $('bCruise').hidden = !ready || airborne;
   $('bFlight').hidden = $('flightCameraHelp').hidden = !airborne;
-  $('driveHelp').hidden = airborne;
+  $('driveHelp').hidden = airborne || onBarge();
+  $('bargeHelp').hidden = !onBarge();
   if (!walk.on || walk.trans) $('guideLabel').hidden = $('guide').hidden = true;
   $('hSpeed').hidden = $('hSpeedLabel').hidden = !driving || !!walk.trans;
   $('bRoverView').hidden = !driving || !!walk.trans;
@@ -2957,7 +2970,7 @@ function updateHud(now) {
       $('bCruise').disabled = !activeVehicle.cruise && activeVehicle.speed < .3;
     }
   }
-  const airborne = flyingJet() && !walk.trans;
+  const airborne = airborneVehicle() && !walk.trans;
   const agl = airborne ? activeVehicle.clearance : camAgl;
   $('hAlt').textContent = fmtKm((airborne ? walk.eye : camDist) - R);
   $('hAgl').textContent = Math.abs(agl) < 1 ? (Math.abs(agl) < .01 ? nf1 : nf).format(agl * 1000) + ' m' : fmtKm(agl);

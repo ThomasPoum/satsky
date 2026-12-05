@@ -108,6 +108,7 @@ test('Menu : on passe des satellites à Mars et retour', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Voler en jet' })).toBeVisible();
   await page.getByRole('button', { name: 'Se poser ici' }).click();
   await expect(page.getByRole('radio', { name: /Transporteur/ })).toBeVisible();
+  await expect(page.getByRole('radio', { name: /Barge/ })).toHaveValue('barge');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Menu' }).click();
   await expect(page.getByRole('link', { name: /Mars en 3D/ })).toHaveAttribute('aria-current', 'page');

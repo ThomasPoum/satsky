@@ -1,6 +1,6 @@
 # SatSky
 
-Explore Mars dans ton navigateur, à pied, en rover ou en jet. Les montagnes et les canyons que tu traverses prennent leur forme dans les cartes des missions spatiales.
+Explore Mars dans ton navigateur, à pied, en rover, en barge ou en jet. Les montagnes et les canyons que tu traverses prennent leur forme dans les cartes des missions spatiales.
 
 **[Explorer Mars en 3D](https://thomaspoum.github.io/satsky/mars/)** · **[Choisir un véhicule](#les-véhicules)**
 
@@ -125,7 +125,7 @@ SatSky dessine Mars avec three.js. [Licence MIT](mars/three.LICENSE)
 
 ## Les véhicules
 
-Dans **Explorer → Les plus beaux sites**, choisis un paysage. **Voler en jet** te place en vol. Pour prendre un rover, choisis **Se poser ici**, puis ton véhicule et **Partir de ce site**. Pour changer de véhicule ou de lieu, clique sur **Repartir**. Tu retrouves la vue libre, environ 20 km au-dessus du terrain.
+Dans **Explorer → Les plus beaux sites**, choisis un paysage. **Voler en jet** te place en vol. Pour prendre un rover ou la barge, choisis **Se poser ici**, puis ton véhicule et **Partir de ce site**. Pour changer de véhicule ou de lieu, clique sur **Repartir**. Tu retrouves la vue libre, environ 20 km au-dessus du terrain.
 
 | Rover léger · Cratère Gale | Transporteur · Delta de Jezero | Jet Alizé · Valles Marineris |
 |:---:|:---:|:---:|
@@ -135,6 +135,7 @@ Clique sur une vignette pour ouvrir la capture en **1 920 × 1 080**. SatSky sim
 
 - **Le rover léger** a six roues, tourne court et freine vite. Prends-le pour suivre les contours d’une butte. Il atteint **144 km/h**.
 - **Le transporteur** a huit roues et une cabine plus haute. Il atteint **250 km/h** en plaine. Prévois plus de place pour tourner ou t’arrêter.
+- **La barge** mesure **240 m**. Elle prend de la hauteur avant les crêtes et soulève deux traînées de poussière en rasant le sol. Maintiens **↑ + Maj** ou pousse le joystick à fond pour atteindre **1 800 km/h**. Appuie sur **C** pour voir les proues depuis la passerelle. [Voir la barge en vol](docs/mars-barge.jpg)
 - **Le jet Alizé** vole entre **120 et 2 400 km/h**. Suis un canyon à petite vitesse pour voir ses parois de côté, puis accélère pour rejoindre le suivant.
 
 **Au volant d’un rover**, dirige-toi avec les flèches ou le joystick tactile. Maintiens **Maj** pour accélérer et appuie sur **Espace** pour freiner. Une fois en marche avant, appuie sur **V** ou touche **Régulateur** pour garder ta vitesse. Pour voir la route depuis le cockpit, appuie sur **C** ou ouvre **Caméra → Vue cockpit**.

@@ -1,5 +1,5 @@
 import * as THREE from './three.module.min.js';
-import { cloudStamp } from './vehicle-dust.js?v=2';
+import { cloudStamp } from './vehicle-dust.js?v=3';
 
 // La flamme suit la tuyère. Chaque bouffée de fumée reste là où le jet l'a laissée.
 export function createExhaust(hull, scene, nozzle) {

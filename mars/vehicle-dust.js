@@ -104,7 +104,7 @@ export function createVehicleDust(scene, coarse) {
     mesh.position.copy(base); origins.needsUpdate=true;
   }
   reset();
-  return {reset, update(dt, sources, up, forward, speed, scale, strength, daylight) {
+  return {reset, update(dt, sources, up, forward, speed, scale, strength, daylight, hover=false) {
     if (!strength && !count) {
       budget=direction=0;
       previousSpeed=speed;
@@ -119,14 +119,14 @@ export function createVehicleDust(scene, coarse) {
       if (now>=lastDeath) reset();
       return;
     }
-    const sign=Math.sign(speed);
+    const sign=hover && !speed ? 1 : Math.sign(speed);
     if (!count) mesh.position.copy(sources[0]);
     else if (mesh.position.distanceToSquared(sources[0])>1) rebase(sources[0]);
     if (sign!==direction) {
       previous[0].copy(sources[0]); previous[1].copy(sources[1]); direction=sign;
     }
-    const intensity=Math.min(1,motion/(scale<2 ? 19 : 38));
-    const rate=(1+Math.min(22,motion*.68))*(coarse ? .70 : 1)*Math.sqrt(strength);
+    const intensity=Math.min(1,hover ? .36+motion/190 : motion/(scale<2 ? 19 : 38));
+    const rate=((hover ? 5 : 1)+Math.min(22,motion*.68))*(coarse ? .70 : 1)*Math.sqrt(strength);
     const credit=budget+dt*rate, pairs=Math.floor(credit);
     right.crossVectors(forward,up).normalize();
     for(let n=0;n<pairs;n++) {
@@ -137,7 +137,7 @@ export function createVehicleDust(scene, coarse) {
         point.lerpVectors(previous[side],sources[side],along).sub(mesh.position);
         point.addScaledVector(up,width*.00022).addScaledVector(right,outward*rand*.00018*scale);
         velocity.copy(forward).multiplyScalar(-sign*(.7+intensity*3.6)*Math.sqrt(scale))
-          .addScaledVector(right,outward*(.4+rand*1.65)*Math.sqrt(scale))
+          .addScaledVector(right,outward*((hover ? 3.8 : .4)+rand*1.65)*Math.sqrt(scale))
           .addScaledVector(up,(1.2+rand*1.45+intensity*1.45)*Math.sqrt(scale)).multiplyScalar(.001);
         const birth=now-dt*(1-along), lifetime=(1.15+.75*intensity+.38*rand)*(.92+.08*Math.min(4,scale));
         origins.setXYZ(next,point.x,point.y,point.z); velocities.setXYZ(next,velocity.x,velocity.y,velocity.z);
