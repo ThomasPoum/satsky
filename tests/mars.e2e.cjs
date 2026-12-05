@@ -251,6 +251,65 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
   expect(flight.cameraRange).toBeCloseTo(.42, 4);
 });
 
+test.describe('Alizé à la souris', () => {
+  test.use({ isMobile:false, hasTouch:false, deviceScaleFactor:1, viewport:{width:640,height:400} });
+
+  test('le cercle quitte le bord au premier geste inverse et la souris libre ne pilote plus', async ({ page }) => {
+    await page.route('https://**', route => route.abort());
+    await page.clock.install({ time:new Date('2026-01-01T12:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-01-01T12:00:01Z'));
+    await page.goto('/mars/');
+    await expect(page.locator('#load')).toHaveClass('done');
+    await page.evaluate(() => { mars.land(0,0,'jet'); mars.walk.trans.t=2; });
+    await page.clock.runFor(17);
+    await page.mouse.click(180,160);
+    await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id)).toBe('cv');
+
+    // Dans la même image, pousser au-delà du coin puis revenir de quelques pixels.
+    await page.evaluate(() => {
+      for (const [dx,dy] of [[4000,-4000],[4000,-4000],[-30,20]]) {
+        document.dispatchEvent(new MouseEvent('mousemove',{movementX:dx,movementY:dy}));
+      }
+    });
+    await page.clock.runFor(17);
+    const ring = () => page.locator('#flightAim').evaluate(el => [parseFloat(el.style.left), parseFloat(el.style.top)]);
+    const [x,y] = await ring();
+    expect(x).toBeGreaterThan(535); expect(x).toBeLessThan(550);
+    expect(y).toBeGreaterThan(54); expect(y).toBeLessThan(68);
+
+    // Lire la direction dans le paysage, même quand la caméra tourne pour la rejoindre.
+    const direction = () => page.evaluate(() => {
+      const {style} = document.getElementById('flightAim'), camera = mars.camera;
+      return camera.position.clone().set(2*parseFloat(style.left)/innerWidth-1,1-2*parseFloat(style.top)/innerHeight,.5)
+        .unproject(camera).sub(camera.position).normalize().toArray();
+    });
+    const distance = (a,b) => Math.hypot(...a.map((v,i) => v-b[i]));
+    const held = await direction();
+    await page.keyboard.press('Escape');
+    await expect.poll(() => page.evaluate(() => !!document.pointerLockElement)).toBe(false);
+    await page.mouse.move(-5,150); await page.mouse.move(610,145);
+    await page.clock.runFor(17);
+    expect(distance(held,await direction())).toBeLessThan(.0001);
+
+    await page.evaluate(() => {
+      const canvas = document.getElementById('cv');
+      canvas.requestPointerLock = () => {
+        delete canvas.requestPointerLock;
+        return Promise.reject(new Error('refus passager'));
+      };
+    });
+    await page.mouse.move(160,150); await page.mouse.down(); await page.mouse.move(120,150); await page.mouse.up();
+    await page.clock.runFor(17);
+    const dragged = await direction();
+    expect(distance(held,dragged)).toBeGreaterThan(.03);
+    await page.mouse.move(490,120);
+    await page.clock.runFor(17);
+    expect(distance(dragged,await direction())).toBeLessThan(.0001);
+    await page.mouse.click(180,160);
+    await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id)).toBe('cv');
+  });
+});
+
 test('Mars : repères gardés au rechargement, mesure de distance au clic', async ({ page }) => {
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));

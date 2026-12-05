@@ -1686,9 +1686,7 @@ const wP = new THREE.Vector3(), wL = new THREE.Vector3(), wR = new THREE.Vector3
 let activeVehicle, driving = false;
 const flyingJet = () => driving && activeVehicle.kind === 'jet';
 const mouseRay = new THREE.Vector3();
-const lastAimPointer = new THREE.Vector2();
-const mouseAxes = new THREE.Quaternion(), mouseDelta = new THREE.Euler(0,0,0,'YXZ');
-let pointerKnown = false, resumeMouse = false, pilotLock = false;
+const mouseAxes = new THREE.Quaternion();
 function clearFlightAim() { if (flyingJet()) activeVehicle.clearAim(); }
 const mouseCanFly = () => flyingJet() && !walk.trans && !activeMenu;
 const vehicles = new Map();
@@ -2026,55 +2024,101 @@ function finishCamera() {
    Maj + glisser, ou le mode « Regarder » : tourner la caméra sur place. Molette, pincement : avancer vers le point visé. */
 
 const pointers = new Map();
-let freeLook = null;
+let freeLook = null, pilotLock = false, pilotDrag = null;
+let lockRefused = false;
+const pilotHint = $('pilotHint');
+function syncPilotHint() {
+  pilotHint.hidden = coarse || !mouseCanFly() || !!freeLook || !!pilotDrag || document.pointerLockElement === canvas;
+  if (!canvas.requestPointerLock) pilotHint.textContent = 'Glissez avec le bouton gauche pour piloter';
+  else if (lockRefused) pilotHint.textContent = 'Glissez pour piloter ou cliquez pour reprendre la souris';
+  else pilotHint.textContent = 'Cliquez dans le ciel pour piloter · Échap pour libérer la souris';
+}
+function endPilotDrag() {
+  if (!pilotDrag) return;
+  pilotDrag = null;
+  syncPilotHint();
+}
 function releasePilotLock() {
+  endPilotDrag();
   if (!pilotLock) return;
   pilotLock=false;
   if (document.pointerLockElement === canvas) document.exitPointerLock();
 }
+function pilotLockFailed() {
+  if (!pilotLock) return;
+  pilotLock=false;
+  lockRefused=true;
+  syncPilotHint();
+}
 function capturePilotPointer() {
   if (pilotLock || !canvas.requestPointerLock) return;
   pilotLock=true;
-  try { canvas.requestPointerLock()?.catch?.(() => { pilotLock=false; }); }
-  catch { pilotLock=false; }
+  try { canvas.requestPointerLock()?.catch?.(pilotLockFailed); }
+  catch { pilotLockFailed(); }
 }
 function beginFreeLook() {
   if (freeLook) return;
+  endPilotDrag();
   activeVehicle.beginLook(walk.up,walk.fwd,camera.quaternion);
   $('flightCenter').hidden = true;
   freeLook = { used:false, start:performance.now(), timer:setTimeout(() => {
     // Sans capture, le mouvement de souris dans la fenêtre fait aussi tourner la vue.
     if (!pilotLock) canvas.requestPointerLock?.()?.catch?.(() => {});
   }, 200) };
+  syncPilotHint();
 }
 function endFreeLook(allowTap=false) {
   if (!freeLook) return;
   const tap = allowTap && !freeLook.used && performance.now()-freeLook.start < 200;
-  pointerKnown=false; resumeMouse=true;
   clearTimeout(freeLook.timer);
   freeLook = null;
   if (!pilotLock && document.pointerLockElement === canvas) document.exitPointerLock();
   if (flyingJet()) activeVehicle.centerView = true;
   $('flightCenter').hidden = !mouseCanFly() || coarse;
+  syncPilotHint();
   if (tap && mouseCanFly()) switchRoverView();
 }
-document.addEventListener('pointerlockerror', () => { pilotLock=false; });
+document.addEventListener('pointerlockerror', pilotLockFailed);
 document.addEventListener('pointerlockchange', () => {
+  endPilotDrag();
   if (document.pointerLockElement === canvas) {
+    lockRefused=false;
     if (!freeLook && !pilotLock) document.exitPointerLock();
   } else {
-    pilotLock=false; pointerKnown=false; resumeMouse=true;
+    pilotLock=false;
     endFreeLook();
   }
+  syncPilotHint();
 });
 document.addEventListener('mousemove', e => {
-  if (!freeLook || !(e.movementX || e.movementY)) return;
-  freeLook.used = true;
-  const sensitivity = 2*Math.PI / Math.max(480,canvas.clientWidth);
-  walkLook(e.movementX*sensitivity,e.movementY*sensitivity);
+  if (!(e.movementX || e.movementY)) return;
+  if (freeLook) {
+    freeLook.used = true;
+    const sensitivity = 2*Math.PI / Math.max(480,canvas.clientWidth);
+    walkLook(e.movementX*sensitivity,e.movementY*sensitivity);
+  } else if (pilotLock && document.pointerLockElement === canvas && mouseCanFly() && !(e.buttons & 6) && !e.ctrlKey) {
+    moveFlightAim(e.movementX,e.movementY);
+  }
 });
 let pinch = null, lastTap = 0, tapX = 0, tapY = 0, moved = 0, lastMoveT = 0, lastWheel = 0;
 const cssFocal = () => focalPx / renderer.getPixelRatio();
+function moveFlightAim(dx, dy) {
+  if (!dx && !dy) return;
+  const {aim, flightPath} = activeVehicle;
+  mouseRay.copy(aim.lengthSq() ? aim : flightPath).applyQuaternion(mouseAxes.copy(camera.quaternion).invert());
+  // Après un regard en arrière, laisser revenir la vue avant de déplacer le cercle.
+  if (mouseRay.z >= 0) return;
+  const focal = cssFocal(), scale = focal / -mouseRay.z;
+  const x = mouseRay.x*scale, y = -mouseRay.y*scale;
+  if (Math.abs(x) > cssW/2 || Math.abs(y) > cssH/2) return;
+  // Le cercle garde une marge au bord. Tout excès est perdu, le geste inverse agit dès le premier pixel.
+  const limitX = cssW*.4, limitY = cssH*.4;
+  mouseRay.set(clamp(x+dx,-limitX,limitX), -clamp(y+dy,-limitY,limitY), -focal)
+    .normalize().applyQuaternion(camera.quaternion);
+  activeVehicle.pointAt(mouseRay);
+  activeVehicle.centerView = true;
+  flightSight.hidden=false;
+}
 const panScale = () => Math.min(view.dist / (view.rP * cssFocal()), 0.008);
 const tmp2 = new THREE.Vector2();
 function dragPan(dx, dy, now) {
@@ -2104,6 +2148,8 @@ canvas.addEventListener('pointerdown', e => {
   if (freeLook) return;
   if (mouseCanFly() && e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey) {
     canvas.focus({preventScroll:true});
+    if (document.pointerLockElement !== canvas) pilotDrag = {id:e.pointerId, x:e.clientX, y:e.clientY};
+    syncPilotHint();
     capturePilotPointer();
     return;
   }
@@ -2124,27 +2170,10 @@ canvas.addEventListener('pointerdown', e => {
 canvas.addEventListener('pointermove', e => {
   if (freeLook) return;
   const p = pointers.get(e.pointerId);
-  if (mouseCanFly() && e.pointerType === 'mouse' && !(e.buttons & 6) && !e.ctrlKey) {
-    flightSight.hidden=false;
-    const locked = pilotLock && document.pointerLockElement === canvas;
-    const dx = locked ? e.movementX || 0 : pointerKnown ? e.clientX-lastAimPointer.x : 0;
-    const dy = locked ? e.movementY || 0 : pointerKnown ? e.clientY-lastAimPointer.y : 0;
-    if (!dx && !dy && pointerKnown && activeVehicle.aim.lengthSq()) return;
-    if (!pointerKnown && !resumeMouse && !locked && !activeVehicle.aim.lengthSq()) {
-      rayAt(e.clientX,e.clientY,mouseRay);
-    } else {
-      // La souris déplace une direction dans le paysage. Le mouvement de la caméra n'entre pas dans ce déplacement.
-      mouseRay.copy(activeVehicle.aim.lengthSq() ? activeVehicle.aim : activeVehicle.flightPath);
-      const focal = cssFocal();
-      mouseRay.applyQuaternion(mouseAxes.copy(camera.quaternion).invert());
-      mouseRay.applyEuler(mouseDelta.set(-dy/focal,-dx/focal,0,'YXZ'));
-      mouseRay.applyQuaternion(camera.quaternion).normalize();
-    }
-    lastAimPointer.set(e.clientX,e.clientY);
-    pointerKnown=true; resumeMouse=false;
-    activeVehicle.pointAt(mouseRay);
-    activeVehicle.centerView = true;
-    if (p) { moved += Math.abs(e.clientX-p.x) + Math.abs(e.clientY-p.y); p.x=e.clientX; p.y=e.clientY; }
+  if (pilotDrag?.id === e.pointerId) {
+    if (e.buttons !== 1 || e.ctrlKey || !mouseCanFly()) { endPilotDrag(); return; }
+    if (document.pointerLockElement !== canvas) moveFlightAim(e.clientX-pilotDrag.x,e.clientY-pilotDrag.y);
+    pilotDrag.x=e.clientX; pilotDrag.y=e.clientY;
     return;
   }
   if (!p) return;
@@ -2179,10 +2208,11 @@ canvas.addEventListener('pointermove', e => {
   }
 });
 function pointerEnd(e) {
+  if (pilotDrag?.id === e.pointerId) endPilotDrag();
   const p = pointers.get(e.pointerId);
   if (!p) return;
   if (flyingJet() && e.pointerType === 'mouse' && p.mode === 'orbit') {
-    activeVehicle.centerView=true; pointerKnown=false; resumeMouse=true;
+    activeVehicle.centerView=true;
     flightSight.hidden=!mouseCanFly() || coarse;
   }
   pointers.delete(e.pointerId);
@@ -2210,7 +2240,7 @@ function pointerEnd(e) {
 }
 canvas.addEventListener('pointerup', pointerEnd);
 canvas.addEventListener('pointercancel', e => { clearFlightAim(); pointerEnd(e); });
-canvas.addEventListener('pointerleave', () => { pointerKnown=false; });
+canvas.addEventListener('pointerleave', e => { if (pilotDrag?.id === e.pointerId) endPilotDrag(); });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('dblclick', e => { if (!tool && !walk.on) goTo(e.clientX, e.clientY); });
 canvas.addEventListener('wheel', e => {
@@ -2268,7 +2298,6 @@ addEventListener('keyup', e => {
 });
 function releaseControls() {
   endFreeLook(); releasePilotLock();
-  pointerKnown=false; resumeMouse=true;
   keys.clear(); clearFlightAim();
   if (driving && !flyingJet()) activeVehicle.cruise=0;
 }
@@ -2524,9 +2553,9 @@ function syncGround() {
   const ready = driving && !walk.trans;
   const airborne = ready && flyingJet();
   if (!airborne || activeMenu) releasePilotLock();
-  pointerKnown=false; resumeMouse=pilotLock;
   clearFlightAim();
   canvas.classList.toggle('pilot', airborne && !activeMenu);
+  syncPilotHint();
   $('flightCenter').hidden = !airborne || !!activeMenu || coarse;
   $('bCamera').hidden = !ready;
   $('bCruise').hidden = !ready || airborne;
