@@ -2,10 +2,11 @@
 // Repère : celui de la planète (fixe). Y = pôle nord, longitude 0 sur +X, l'est vers -Z. Unité : le kilomètre.
 import * as THREE from './three.module.min.js';
 
-import { createRover } from './rover.js';
-import { createBarge } from './barge.js';
+import { createRover } from './rover.js?v=2';
+import { createBarge } from './barge.js?v=2';
+import { createQuay } from './quay.js';
 import { RoverTiles, WHEELS, SCENERY } from './rover-tiles.js';
-import { createJet } from './jet.js?v=29';
+import { createJet } from './jet.js?v=30';
 import { createVehicleDust } from './vehicle-dust.js?v=3';
 
 const R = 3389.5, DEG = Math.PI / 180;
@@ -1693,15 +1694,28 @@ const mouseAxes = new THREE.Quaternion();
 function clearFlightAim() { if (flyingJet()) activeVehicle.clearAim(); }
 const mouseCanFly = () => flyingJet() && !walk.trans && !activeMenu;
 const vehicles = new Map();
-const vehicleChoice = $('vehicleChoice');
 const vehiclePref = 'satsky.mars.vehicle';
-try {
-  const saved = localStorage.getItem(vehiclePref);
-  for (const option of vehicleChoice.elements) if (option.value === saved) option.checked = true;
-} catch { /* La conduite reste disponible sans stockage. */ }
-vehicleChoice.onchange = e => {
-  try { localStorage.setItem(vehiclePref, e.target.value); } catch { /* Choix gardé pour la visite. */ }
-};
+let quay, lastVehicle='light';
+try { lastVehicle=localStorage.getItem(vehiclePref)||lastVehicle; } catch { /* Stockage facultatif. */ }
+function getVehicle(type) {
+  if (!vehicles.has(type)) {
+    const model = type==='jet' ? createJet(scene,R) : type==='barge' ? createBarge(scene,camera,shared.uSun.value) : createRover(scene,type);
+    vehicles.set(type,model);
+  }
+  return vehicles.get(type);
+}
+function openQuay(lat,lon) {
+  land(lat,lon);
+  quay ??= createQuay(scene,camera,getVehicle,v=>groundUnder(v,1),()=>terrainRevision,(id,up,heading)=>{
+    lastVehicle=id;
+    try { localStorage.setItem(vehiclePref,id); } catch { /* Garder le choix pour cette visite. */ }
+    land(latOf(up),lonOf(up),id==='foot'?false:id);
+    walk.fwd.copy(heading).addScaledVector(walk.up,-heading.dot(walk.up)).normalize();
+    canvas.focus({preventScroll:true});
+  },()=>{leaveGround();canvas.focus({preventScroll:true});});
+  quay.open(walk.up,walk.fwd,lastVehicle);
+  syncGround();
+}
 const groundId = v => (shownNode(latOf(v), lonOf(v))?.gridRevision ?? -1) + shared.uSea.value / 100;
 const groundUnder = (v, ex) => groundR(latOf(v), lonOf(v), ex);
 const dustSources = [new THREE.Vector3(), new THREE.Vector3()], dustRight = new THREE.Vector3();
@@ -1743,6 +1757,7 @@ function remaining(e, d0) {
 function setEx(v) { shared.uEx.value = v; sEx.value = v; syncPanel(); }
 /** Se poser au point (lat, lon). */
 function land(lat, lon, vehicle = false) {
+  quay?.close();
   if (sGroundDetail.checked) loadGroundPhoto();
   closeMenus();
   setCoverage(false);
@@ -1753,14 +1768,7 @@ function land(lat, lon, vehicle = false) {
   driving = !!vehicle;
   if (driving) {
     const type = ['jet','heavy','barge'].includes(vehicle) ? vehicle : 'light';
-    if (!vehicles.has(type)) {
-      let model;
-      if (type === 'barge') model = createBarge(scene,camera,shared.uSun.value);
-      else if (type === 'jet') model = createJet(scene,R);
-      else model = createRover(scene,type);
-      vehicles.set(type,model);
-    }
-    activeVehicle = vehicles.get(type);
+    activeVehicle = getVehicle(type);
     activeVehicle.start(); activeVehicle.stableHorizon = $('stableHorizon').checked;
   }
   if (!walk.on) walk.prevEx = shared.uEx.value;
@@ -1790,6 +1798,7 @@ function orbitAbove(ex, north = false) {
 /** Repartir : remonte en douceur vers la vue orbitale au-dessus du point, nord en haut, et rend l'exagération d'avant. */
 function leaveGround() {
   if (!walk.on || walk.trans?.kind === 'up') return;
+  quay?.close();
   vehicleDust?.reset();
   closeMenus(); destination = null;
   driving = false; activeVehicle?.stop();
@@ -1800,6 +1809,7 @@ function leaveGround() {
 }
 /** Quitte le sol tout de suite (un vol commence). */
 function dropGround() {
+  quay?.close();
   vehicleDust?.reset();
   closeMenus(); destination = null;
   driving = false; activeVehicle?.stop();
@@ -1885,6 +1895,7 @@ const tP = new THREE.Vector3(), tQ = new THREE.Quaternion();
 function groundCamera(dt) {
   const tr = walk.trans;
   if (!tr) {
+    if (quay?.active) { quay.pose(dt,camera.position,camera.quaternion); return; }
     walkByInput(dt);
     if (driving) {
       activeVehicle.pose(walk.up, walk.fwd, groundUnder, camera.position, camera.quaternion, true, dt, terrainRevision, groundId);
@@ -1903,7 +1914,8 @@ function groundCamera(dt) {
   if (tr.kind === 'down') {
     setEx(tr.fromEx + (1 - tr.fromEx) * e);
     const g = groundUnder(walk.up, shared.uEx.value);
-    if (driving) activeVehicle.pose(walk.up, walk.fwd, groundUnder, tP, tQ);
+    if (quay?.active) quay.pose(dt,tP,tQ);
+    else if (driving) activeVehicle.pose(walk.up, walk.fwd, groundUnder, tP, tQ);
     else walkPose(g + walk.h, tP, tQ);
     camera.position.copy(tP).addScaledVector(wP.copy(tr.from).sub(tP), remaining(e, tr.from.distanceTo(tP)));
     camera.quaternion.copy(tr.fromQ).slerp(tQ, e);
@@ -1946,7 +1958,9 @@ function updateCamera(dt) {
     orbitCamera(dt);
     if (landingFlight && view.dist < 2 && view.q.angleTo(view.qGoal) < .001) {
       const { site, vehicle } = landingFlight;
-      landingFlight = null; land(site.lat, site.lon, vehicle);
+      landingFlight = null;
+      if(vehicle==='quay') openQuay(site.lat,site.lon);
+      else land(site.lat, site.lon, vehicle);
     }
   }
   finishCamera();
@@ -1994,6 +2008,7 @@ function finishCamera() {
   if (walk.on) {
     const rMin = R - 9 * ex;
     camera.near = clamp(camAgl * 0.12, 0.0003, 3000);
+    if (quay?.inspecting && !walk.trans) camera.near = .0003;
     if (airborneVehicle() && (!walk.trans || camAgl < 1)) camera.near = Math.min(camera.near, activeVehicle.cockpit ? .0002 : .003);
     camera.far = Math.min(skyFar, Math.sqrt(Math.max(camDist * camDist - rMin * rMin, 0)) + Math.sqrt((R + 22 * ex) ** 2 - rMin * rMin));
   } else {
@@ -2278,6 +2293,7 @@ canvas.addEventListener('wheel', e => {
 }, { passive: false });
 const FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'Space', 'PageUp', 'PageDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'ShiftLeft', 'ShiftRight']);
 addEventListener('keydown', e => {
+  if(quay?.active){quay.keydown(e);return;}
   if (e.key === 'Escape' && !(e.target instanceof HTMLInputElement)) {
     if (freeLook) { endFreeLook(); return; }
     if (pilotLock) { releasePilotLock(); return; }
@@ -2452,14 +2468,14 @@ $('bGlobe').addEventListener('click', () => { const [la, lo] = pivotNow(); view.
 $('bNorth').addEventListener('click', () => { const [la, lo] = pivotNow(); flyTo(la, lo, 0); if (view.onGround) view.tiltGoal = 0; });
 $('bLook').addEventListener('click', e => { view.look = !view.look; e.currentTarget.setAttribute('aria-pressed', view.look); });
 const panel = $('panel'), bPanel = $('bPanel');
-let activeMenu = null, landingSite = null;
+let activeMenu = null;
 const menuButtons = { settings: bPanel, tools: $('bTools'), land: $('bLand'), explore: $('bExplorer'),
   destination: $('bDestination'), camera: $('bCamera'), flight: $('bFlight') };
 const menuTrigger = () => walk.on && ['tools','settings'].includes(activeMenu) ? $('bDestination') : menuButtons[activeMenu];
 function closeMenus() {
   endFreeLook();
   stopSearch();
-  activeMenu = null; landingSite = null; tool = null;
+  activeMenu = null; tool = null;
   for (const id of ['panel', 'tools', 'atlas', 'cameraPanel', 'flightPanel']) $(id).hidden = true;
   for (const b of Object.values(menuButtons)) b.setAttribute('aria-expanded', 'false');
   for (const id of ['bPin', 'bRuler', 'bLand']) $(id).setAttribute('aria-pressed', 'false');
@@ -2479,11 +2495,10 @@ function openMenu(name) {
     const landing = name === 'land';
     $('toolsTitle').textContent = landing ? 'Se poser' : 'Outils';
     $('toolGroup').hidden = landing; $('viewTools').hidden = landing || walk.on;
-    $('vehicleChoice').hidden = !landing;
-    $('bDepart').hidden = $('meas').hidden = $('pinBox').hidden = true;
+    $('meas').hidden = $('pinBox').hidden = true;
     $('tHint').hidden = !landing;
     if (landing) {
-      $('tHint').textContent = 'Choisissez comment explorer, puis touchez le point de départ sur Mars.';
+      $('tHint').textContent = 'Touchez un endroit sur Mars pour y rejoindre le quai.';
       tool = 'land'; canvas.classList.add('pick');
       $('bLand').setAttribute('aria-pressed', 'true');
     }
@@ -2541,7 +2556,6 @@ function setTool(t) {
   if (!t) { closeMenus(); return; }
   if (t === 'land' || t === 'rover') {
     openMenu('land');
-    if (t === 'rover' && !selectedVehicle()) vehicleChoice.querySelector('[value="light"]').checked = true;
     return;
   }
   openMenu('tools');
@@ -2558,10 +2572,10 @@ bRuler.onclick = () => tool === 'ruler' ? openMenu('tools') : setTool('ruler');
 // Au sol : « Repartir », le joystick (écrans tactiles), et le curseur du relief grisé (il est à ×1 jusqu'au départ).
 const groundBar = $('groundBar'), joy = $('joy'), knob = joy.firstElementChild;
 function syncGround() {
-  groundBar.hidden = !walk.on || walk.trans?.kind === 'up';
+  groundBar.hidden = !walk.on || walk.trans?.kind === 'up' || !!quay?.active;
   $('dock').hidden = walk.on;
   $('bDestination').hidden = !!walk.trans;
-  joy.hidden = !coarse || !walk.on || !!walk.trans || !!activeMenu;     // un outil ouvert occupe le bas de l'écran
+  joy.hidden = !coarse || !walk.on || !!walk.trans || !!activeMenu || !!quay?.active;
   const ready = driving && !walk.trans;
   const airborne = ready && flyingJet();
   if (!airborne || activeMenu) releasePilotLock();
@@ -2630,10 +2644,6 @@ $('bUp').addEventListener('click', leaveGround);
 /* Explorer : seules les actions de l'utilisateur chargent l'index ou interrogent les photos. */
 let catalogPromise, searchController, atlasPage, cardFrom, selectedSite, landingFlight;
 let coverageTexture;
-function selectedVehicle() {
-  const v = vehicleChoice.querySelector(':checked').value;
-  return v === 'foot' ? false : v;
-}
 function stopSearch() {
   const previous = searchController; searchController = null; previous?.abort();
 }
@@ -2744,16 +2754,12 @@ $('bFlySite').onclick = () => {
   const site = selectedSite; closeMenus(); setCoverage(false);
   flyToSite(site, .6); canvas.focus();
 };
-$('bLandSite').onclick = () => {
-  openMenu('land'); landingSite = selectedSite;
-  tool = null; canvas.classList.remove('pick'); $('bDepart').hidden = false;
-  $('tHint').textContent = 'Départ · ' + landingSite.name;
-};
+$('bLandSite').onclick = () => departFromSite(selectedSite,'quay');
+$('bGroundQuay').onclick = () => openQuay(latOf(walk.up),lonOf(walk.up));
 function departFromSite(site, vehicle) {
   closeMenus(); setCoverage(false); flyToSite(site, .6);
   landingFlight = { site, vehicle, snap: view.snap }; canvas.focus();
 }
-$('bDepart').onclick = () => { if (landingSite) departFromSite(landingSite, selectedVehicle()); };
 $('bJetSite').onclick = () => departFromSite(selectedSite, 'jet');
 $('bGuideSite').onclick = () => {
   destination = { ...selectedSite, name: 'Zone HD', hd: true };
@@ -2830,7 +2836,7 @@ function toolTap(x, y, cx, cy) {
     if (g) addPin(g.lat, g.lon);
   } else if (tool === 'land' || tool === 'rover') {
     const g = groundAt(cx, cy);
-    if (g) land(g.lat, g.lon, selectedVehicle());
+    if (g) openQuay(g.lat, g.lon);
   } else {
     const g = pin ? { lat: pin.lat, lon: pin.lon } : groundAt(cx, cy);
     if (g) { measure.push(g); syncMeasure(); }
@@ -3033,8 +3039,8 @@ function tick(now) {
   shared.uTime.value = now / 1000;
   selectTiles();
   renderFrame();
-  updateLabels(cssW, cssH);
-  drawOverlay(cssW, cssH);
+  if(quay?.active) quay.labels(cssW,cssH);
+  else { updateLabels(cssW, cssH); drawOverlay(cssW, cssH); }
   updateHud(now);
   stats.tiles = shown.length; stats.fps += (1 / dt - stats.fps) * 0.05;
 }

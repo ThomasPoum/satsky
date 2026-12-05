@@ -50,7 +50,7 @@ export function createBarge(scene,camera,sun) {
   }
   const at=(row,col)=>heightGrid[row*COLS+col];
   return {
-    kind:'barge', speed:0, cruise:0, radius:0, clearance:0, cockpit:false, yaw:0, pitch:0, distance:.38,
+    displayRoot:hull, kind:'barge', speed:0, cruise:0, radius:0, clearance:0, cockpit:false, yaw:0, pitch:0, distance:.38,
     stableHorizon:false, dustScale:16,
     get fieldOfViewOffset() { return 11*Math.abs(this.speed)/TOP_SPEED; },
     start() {

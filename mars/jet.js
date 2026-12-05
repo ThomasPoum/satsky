@@ -555,6 +555,7 @@ export function createJet(scene, meanRadius=3389.5) {
     jet.clearance = minClearance;
   }
   const jet = {
+    displayRoot: root,
     kind:'jet', cockpit:false, stableHorizon:false, speed:0, targetKmh:cruiseKmh, targetAltitude:0,
     clearance:0, yaw:0, pitch:0, distance:.036, aim, flightPath,
     start() {

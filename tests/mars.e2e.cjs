@@ -115,8 +115,18 @@ test('Menu : on passe des satellites à Mars et retour', async ({ page }) => {
   await expect(page.locator('#siteRelief')).toContainText('1,6 m');
   await expect(page.getByRole('button', { name: 'Voler en jet' })).toBeVisible();
   await page.getByRole('button', { name: 'Se poser ici' }).click();
-  await expect(page.getByRole('radio', { name: /Transporteur/ })).toBeVisible();
-  await expect(page.getByRole('radio', { name: /Barge/ })).toHaveValue('barge');
+  // Aller directement au bout du vol orbital pour vérifier le quai sans attendre le trajet.
+  await page.evaluate(() => { mars.view.q.copy(mars.view.qGoal); mars.view.dist=mars.view.distGoal; });
+  await expect(page.getByRole('heading', { name: 'Le quai' })).toBeVisible();
+  await page.getByRole('button', { name: 'Véhicule précédent' }).click();
+  await expect(page.locator('#quayName')).toHaveText('Barge');
+  await page.getByRole('button', { name: 'Inspecter', exact:true }).click();
+  await expect(page.locator('#quayInspect')).toHaveAttribute('aria-pressed','true');
+  await page.getByRole('button', { name:'Zoomer', exact:true }).click();
+  await page.getByRole('button', { name:'Dézoomer', exact:true }).click();
+  await page.getByRole('button', { name: 'Toute la flotte' }).click();
+  await expect(page.locator('#quayWide')).toBeDisabled();
+  await expect(page.locator('#quayZoom')).toBeHidden();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Menu' }).click();
   await expect(page.getByRole('link', { name: /Mars en 3D/ })).toHaveAttribute('aria-current', 'page');
@@ -402,6 +412,7 @@ test('Mars : se poser à Jezero, regarder autour, marcher, repartir', async ({ p
   await page.getByRole('button', { name: 'Se poser' }).click();
   const vp = page.viewportSize();
   await page.mouse.click(vp.width / 2, vp.height / 2);
+  await page.getByRole('button', { name: 'Partir à pied' }).click();
   await page.waitForFunction(() => window.mars.walk.on && !window.mars.walk.trans, null, { timeout: 30_000 });
   expect(await page.evaluate(() => window.mars.shared.uEx.value)).toBe(1);
   await expect(page.locator('#sEx')).toBeDisabled();

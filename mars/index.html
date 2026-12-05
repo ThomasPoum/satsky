@@ -40,7 +40,6 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1
 #top h1{margin:0;font-size:17px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}
 #hud{position:fixed;left:14px;bottom:calc(var(--sb) + 30px);display:grid;grid-template-columns:auto auto;gap:1px 12px;font-size:13px;pointer-events:none;text-shadow:0 0 4px #000,0 0 2px #000}
 #guideArrow:not([hidden]){display:inline-block;margin-right:.45em}
-#vehicleChoice{margin:0;padding:0;border:0}#vehicleChoice legend{margin-bottom:5px;font-weight:600}#vehicleChoice label{display:flex;align-items:center;gap:7px;min-height:36px;cursor:pointer}#vehicleChoice small{color:var(--dim);margin-left:auto}#vehicleChoice input{accent-color:var(--amber)}
 #roverDestination{font:inherit;max-width:100%}
 #hud dt{color:var(--dim)}
 #hud dd{margin:0;color:var(--amber);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -108,12 +107,43 @@ input[type=range]:disabled{opacity:.4}
 .sheet label{display:flex;gap:8px;align-items:center}.sheet select{width:100%;padding:6px;border-radius:6px}
 #atlasHome,#destinationBody,#atlasPlaces{display:grid;gap:9px}#coverageToggle{accent-color:#67dbcb}
 #coverageKey{position:fixed;left:14px;top:calc(var(--st) + 60px);padding:5px 9px;border-radius:6px;background:#101b25ed;color:#88f5de;pointer-events:none;font-size:12px}
-#tools #toolGroup{margin-bottom:2px}#vehicleChoice label{border-bottom:1px solid var(--line);min-height:40px}
+#tools #toolGroup{margin-bottom:2px}
 #panel details{color:var(--dim);font-size:12px}#panel summary{cursor:pointer;color:var(--ink);min-height:30px}
 #flightPanel output{margin-left:auto;color:var(--amber);font-variant-numeric:tabular-nums}
 #flightAltitude{font:inherit;color:var(--ink);background:#192230;border:1px solid var(--line);border-radius:6px;padding:7px 9px}
 #guideDistance{white-space:normal}#guide{max-width:190px}
 @media(max-width:640px){#side{right:7px;bottom:calc(var(--sb) + 26px);max-width:calc(100vw - 14px)}#dock .b,#groundBar .b{padding:0 8px;min-height:38px;font-size:13px}#hud{bottom:calc(var(--sb) + 72px)}.sheet,#tools,#panel{max-height:calc(100dvh - 144px)}}
+body.atQuay :is(#side,#hud,#labels,#ov,#top,#joy,#coverageKey){display:none}
+#quay[hidden]{display:none}
+#quay{position:fixed;inset:0;pointer-events:none;color:#fff4df}
+#quayField,#quayPins{position:absolute;inset:0;overflow:hidden}
+#quayField{pointer-events:auto;touch-action:none;cursor:grab}
+#quayField:active{cursor:grabbing}
+#quayPins{pointer-events:none}
+#quay .quayPin{position:absolute;left:0;top:0;visibility:hidden;pointer-events:auto;font:600 12px system-ui;color:#fff3dc;background:#26241fed;border:1px solid #e8cd9c9c;border-radius:5px;padding:5px 8px;min-height:30px;white-space:nowrap;cursor:pointer}
+#quay .quayPin::before{content:'';position:absolute;inset:-5px 0}
+#quay .quayPin i{position:absolute;left:50%;top:100%;width:1px;background:#ffe6bdd1;pointer-events:none}
+#quay .quayPin[aria-pressed=true]{color:#2c2318;background:#ffcf80;border-color:#ffe7aa}
+#quayHeader{position:absolute;top:calc(var(--st) + 10px);left:68px;right:14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+#quayHeader h2{margin:0;font-size:clamp(20px,3vw,30px);letter-spacing:-.04em;text-shadow:0 1px 5px #1f120d}
+#quayZoom{position:absolute;top:calc(var(--st) + 62px);right:14px;display:flex;gap:4px}
+#quayZoom[hidden]{display:none}
+#quayZoom button.b{width:44px;padding:0;font-size:21px}
+#quay button.b{pointer-events:auto;backdrop-filter:none;background:#24251fed;color:#fff4df;border-color:#bca784;min-height:42px}
+#quay button.b:disabled{opacity:.52;cursor:default}
+#quayDeck{position:absolute;pointer-events:auto;bottom:calc(var(--sb) + 24px);left:50%;transform:translateX(-50%);width:min(720px,calc(100% - 24px));display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px 18px;padding:13px 15px;border:1px solid #ac906260;border-radius:13px;background:linear-gradient(112deg,#292a24f7,#171a17f7);box-shadow:0 4px 20px #211b153d}
+#quayTitle{display:flex;align-items:center;gap:8px}
+#quayTitle h3{margin:0;font-size:clamp(20px,3vw,27px);line-height:1.15;letter-spacing:-.045em}
+#quayTitle button.b{padding:0;width:42px;font-size:23px}
+#quayStats,#quayDetail{margin:4px 0 0;font-size:13px;color:#e5d6be}
+#quayStats{font-variant-numeric:tabular-nums;color:#ffdd9e}
+#quayActions{display:grid;grid-template-columns:auto auto;gap:5px}
+#quay #quayBoard{background:#ffcf80;color:#30251a;border-color:#ffcf80;font-weight:650}
+#quay #quayFoot,#quay #quayWide,#quay #quayInspect{background:transparent}
+#quay #quayWide,#quay #quayInspect{color:#e5d6be;border:0;min-height:32px}
+@media(max-width:550px){#quayDeck{width:calc(100% - 16px);padding:10px 12px;gap:7px;grid-template-columns:1fr}#quayActions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}#quay #quayActions button{font-size:12px;padding:0 8px}#quayHeader{right:8px}#quayDetail{font-size:12px}}
+@media(max-height:460px){#quayDeck{bottom:calc(var(--sb) + 18px);padding:6px 10px;grid-template-columns:1fr auto}#quayDetail{display:none}#quayTitle h3{font-size:18px}}
+@media(max-width:550px) and (min-height:461px){#quayActions{display:grid;grid-template-columns:1fr 1fr}}
 </style>
 </head>
 <body>
@@ -122,6 +152,23 @@ input[type=range]:disabled{opacity:.4}
 <div id="labels"></div>
 <div id="flightCenter" hidden aria-hidden="true"><i id="flightAim"></i><i id="flightPath"></i></div>
 <div id="pilotHint" hidden></div>
+<section id="quay" aria-labelledby="quayHeading" hidden>
+  <div id="quayField" aria-hidden="true"></div>
+  <div id="quayPins" role="group" aria-label="Véhicules sur le quai"></div>
+  <div id="quayHeader"><h2 id="quayHeading">Le quai</h2><button class="b" id="quayExit">Retour en orbite</button></div>
+  <div id="quayZoom" role="group" aria-label="Zoom de la caméra" hidden>
+    <button class="b" id="quayFarther" aria-label="Dézoomer" title="Dézoomer (−)">−</button>
+    <button class="b" id="quayCloser" aria-label="Zoomer" title="Zoomer (+)">+</button>
+  </div>
+  <div id="quayDeck">
+    <div><div id="quayTitle">
+      <button class="b" id="quayPrev" aria-label="Véhicule précédent">‹</button>
+      <h3 id="quayName" aria-live="polite"></h3>
+      <button class="b" id="quayNext" aria-label="Véhicule suivant">›</button>
+    </div><p id="quayStats"></p><p id="quayDetail"></p></div>
+    <div id="quayActions"><button class="b" id="quayBoard" aria-describedby="quayName quayStats">Embarquer</button><button class="b" id="quayFoot">Partir à pied</button><button class="b" id="quayInspect" aria-pressed="false">Inspecter</button><button class="b" id="quayWide">Toute la flotte</button></div>
+  </div>
+</section>
 
 <div id="top"><h1>Mars</h1></div>
 
@@ -153,6 +200,7 @@ input[type=range]:disabled{opacity:.4}
       <div class="row"><button class="b" id="bFlySite">Voir en orbite</button><button class="b primary" id="bLandSite">Se poser ici</button><button class="b primary" id="bGuideSite" hidden>Me guider</button></div>
     </div>
     <div id="destinationBody" hidden>
+      <button class="action" id="bGroundQuay"><span>Rejoindre le quai<small>Changer de véhicule</small></span></button>
       <button class="action" data-near><span>HD la plus proche<small>Depuis votre position</small></span></button>
       <label for="roverDestination">Mes repères</label><select id="roverDestination"></select>
       <button class="b" id="bEndGuide" hidden>Arrêter le guidage</button>
@@ -211,16 +259,7 @@ input[type=range]:disabled{opacity:.4}
         <p>Au clavier, ZQSD ou WASD pour voler, R et F pour monter et descendre. Les flèches orientent la vue et Maj accélère.</p>
       </details>
     </div>
-    <fieldset id="vehicleChoice" hidden>
-      <legend>Mode de déplacement</legend>
-      <label><input type="radio" name="vehicle" value="foot" checked> À pied</label>
-      <label><input type="radio" name="vehicle" value="light"> Rover léger <small>6 roues · 144 km/h</small></label>
-      <label><input type="radio" name="vehicle" value="heavy"> Transporteur <small>8 roues · 250 km/h</small></label>
-      <label><input type="radio" name="vehicle" value="barge"> Barge <small>240 m · 1 800 km/h</small></label>
-      <label><input type="radio" name="vehicle" value="jet"> Jet Alizé <small>120 à 2 400 km/h</small></label>
-    </fieldset>
     <p id="tHint"></p>
-    <button class="b primary" id="bDepart" hidden>Partir de ce site</button>
     <div id="meas" hidden>
       <dl>
         <dt>Distance</dt><dd id="mDist">–</dd>
@@ -272,7 +311,7 @@ if (location.protocol === 'file:') {
   document.getElementById('bar').hidden = true;
   document.getElementById('fileHelp').hidden = false;
 } else {
-  import('./mars.js?v=31').catch(error => {
+  import('./mars.js?v=32').catch(error => {
     console.error(error);
     document.getElementById('loadMsg').textContent = 'Impossible de démarrer la 3D. Recharge la page ou essaie un autre navigateur.';
     document.getElementById('bar').hidden = true;

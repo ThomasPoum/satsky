@@ -291,6 +291,7 @@ export function createRover(scene, type = 'light') {
   }
   const matrix = new THREE.Matrix4();
   const rover = {
+    displayRoot: root,
     dustScale: tireScale,
     dustContacts(sources) {
       // L'essieu qui laisse le sillage change quand la marche s'inverse.
