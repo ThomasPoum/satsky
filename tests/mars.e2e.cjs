@@ -9,7 +9,15 @@ test.setTimeout(300_000);
 // arrivent au milieu d'un geste et rendent les tests instables. La page se replie sur ses données embarquées.
 // Sur une machine avec carte graphique, les vrais serveurs restent branchés.
 test.beforeEach(async ({ page }) => {
-  if (process.env.CI) await page.route(/r2\.dev|astro\.arcgis\.com/, r => r.abort('internetdisconnected'));
+  if (!process.env.CI) return;
+  await page.route(/r2\.dev|astro\.arcgis\.com/, r => r.abort('internetdisconnected'));
+  // Ces contrôles lisent le jeu et ses menus. Le GPU peut écarter les pixels
+  // après le calcul des sommets. Les essais qui lisent l'image tournent en local.
+  await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+    if (!location.pathname.match(/\/mars\/(?:index\.html)?$/)) return;
+    const gl=document.getElementById('cv')?.getContext('webgl2');
+    gl?.enable(gl.RASTERIZER_DISCARD);
+  }));
 });
 // Les tests qui dessinent Mars en détail ne tournent pas sur GitHub : sans carte graphique, ils y prennent des minutes
 // et échouent par moments. Ils tournent sur une machine avec carte graphique (npm run test:e2e) avant chaque fusion.
@@ -253,7 +261,7 @@ test('Mars : Alizé suit la souris, franchit la crête et garde son altitude au-
 });
 
 test.describe('Alizé à la souris', () => {
-  test.use({ isMobile:false, hasTouch:false, deviceScaleFactor:1, viewport:{width:640,height:400} });
+  test.use({ isMobile:false, hasTouch:false, deviceScaleFactor:process.env.CI ? .25 : 1, viewport:{width:640,height:400} });
 
   test('le cercle quitte le bord au premier geste inverse et la souris libre ne pilote plus', async ({ page }) => {
     await page.route('https://**', route => route.abort());
