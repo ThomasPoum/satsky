@@ -72,13 +72,6 @@ test('Mars : se déplacer garde l’altitude, terraformation, clic sur un nom', 
   await expect.poll(async () => (await pose()).lat, { timeout: 30_000 }).toBeLessThan(a.lat - 0.3);
   const b = await pose();
   expect(Math.abs(b.alt - a.alt)).toBeLessThan(0.001);        // même altitude au-dessus du niveau zéro
-  // Regarder autour de soi ne déplace pas la caméra. On attend d'abord la fin de l'élan du glisser.
-  await page.waitForFunction(() => window.mars.view.vel.lengthSq() < 1e-14, null, { timeout: 30_000 });
-  const before = await page.evaluate(() => window.mars.camera.position.toArray());
-  await page.evaluate(() => window.mars.lookAround(0.6, -0.4));
-  await page.waitForTimeout(300);
-  const after = await page.evaluate(() => window.mars.camera.position.toArray());
-  for (let i = 0; i < 3; i++) expect(Math.abs(after[i] - before[i])).toBeLessThan(0.01);
   // Terraformation : les plaines du nord, sous le rivage d'Arabia, deviennent un océan.
   await page.evaluate(() => { const m = window.mars; m.flyTo(62, -30, 6000); m.view.tiltGoal = 0; m.sun.lon = -30; m.sun.ls = 90; m.view.rate = 60; });
   await page.waitForFunction(() => Math.abs(window.mars.view.dist - 6000) < 5, null, { timeout: 30_000 });
@@ -100,6 +93,54 @@ test('Mars : se déplacer garde l’altitude, terraformation, clic sur un nom', 
   const goal = await page.evaluate(() => { const m = window.mars, v = new m.camera.position.constructor(0, 1, 0).applyQuaternion(m.view.qGoal); return [Math.asin(v.y) * 57.2958, Math.atan2(-v.z, v.x) * 57.2958]; });
   expect(goal[0]).toBeCloseTo(18.65, 1); expect(goal[1]).toBeCloseTo(-133.8, 1);
   expect(errors).toEqual([]);
+});
+
+test('Mars : Regarder suit la souris à droite et à gauche sans déplacer la caméra', async ({ page }) => {
+  await page.route('https://**', route => route.abort());
+  await page.goto('/mars/');
+  await expect(page.locator('#load')).toHaveClass('done');
+  await page.getByRole('button', { name: 'Outils', exact: true }).click();
+  await page.getByRole('button', { name: 'Regarder', exact: true }).click();
+  await page.locator('#tools').getByRole('button', { name: 'Fermer' }).click();
+  const pose = () => page.evaluate(() => ({
+    position: mars.camera.position.toArray(), rotation: mars.camera.quaternion.toArray(),
+  }));
+  const motion = before => page.evaluate(async before => {
+    await new Promise(requestAnimationFrame);
+    const camera = mars.camera, previous = camera.quaternion.clone().fromArray(before.rotation).invert();
+    const direction = camera.getWorldDirection(camera.position.clone()).applyQuaternion(previous);
+    return {
+      x: direction.x, y: direction.y,
+      distance: camera.position.distanceTo(camera.position.clone().fromArray(before.position)),
+      angle: camera.quaternion.angleTo(camera.quaternion.clone().fromArray(before.rotation)),
+    };
+  }, before);
+  for (const tilt of [0, 0.9]) {
+    await page.evaluate(async tilt => {
+      mars.sun.speed = 0;
+      mars.flyTo(0, 0, 30);
+      mars.view.rate = 10000;
+      await new Promise(requestAnimationFrame);
+      mars.view.tiltGoal += tilt - mars.view.tiltNow;
+      await new Promise(requestAnimationFrame);
+    }, tilt);
+    await page.mouse.move(160, 300);
+    await page.mouse.down();
+    const start = await pose();
+    await page.mouse.move(220, 300, { steps: 3 });
+    const right = await motion(start);
+    expect(right.x).toBeGreaterThan(0.025);
+    expect(right.distance).toBeLessThan(0.01);
+    const middle = await pose();
+    await page.mouse.move(160, 300);
+    const left = await motion(middle);
+    expect(left.x).toBeLessThan(-0.025);
+    expect(left.distance).toBeLessThan(0.01);
+    expect((await motion(start)).angle).toBeLessThan(0.005);
+    await page.mouse.move(160, 340);
+    expect((await motion(start)).y).toBeLessThan(-0.02);
+    await page.mouse.up();
+  }
 });
 
 test('Menu : on passe des satellites à Mars et retour', async ({ page }) => {

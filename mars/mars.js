@@ -1560,7 +1560,7 @@ const HOME = { lat: 2, lon: -92, dist: 11500 };
 const view = {
   q: rigAt(HOME.lat, HOME.lon), qGoal: rigAt(HOME.lat, HOME.lon),
   rP: R, rPGoal: R,                  // rayon du pivot, depuis le centre de Mars
-  dist: 26000, distGoal: HOME.dist, tilt: 0, tiltGoal: 0, rate: 3,
+  dist: 26000, distGoal: HOME.dist, tilt: 0, tiltGoal: 0, roll: 0, rollGoal: 0, rate: 3,
   vel: new THREE.Vector2(), lat: HOME.lat, lon: HOME.lon, tiltNow: 0, onGround: true, look: false,
 };
 const MIN_DIST = 0.3, MAX_DIST = 90000, CLEAR = 0.06, ORBIT_MAX = 88 * DEG, LOOK_MAX = 155 * DEG;
@@ -1582,6 +1582,7 @@ function flyTo(lat, lon, dist, keepHeading = false, heading = 0) {
     heading = Math.atan2(f.dot(e), f.dot(n));
   }
   view.qGoal.copy(rigAt(lat, lon, heading));
+  view.rollGoal = 0;
   if (dist) {
     view.distGoal = clamp(dist, MIN_DIST, MAX_DIST);
     view.rPGoal = R + shared.uEx.value * surfaceAt(lat, lon);
@@ -1622,7 +1623,7 @@ function setRig(X, P, upHint, onGround) {
   aU.copy(X).normalize(); aO.copy(P).sub(X).divideScalar(rho);
   const t = Math.acos(clamp(aU.dot(aO), -1, 1));
   aF.copy(aO).addScaledVector(aU, -aU.dot(aO)).negate();
-  if (aF.lengthSq() < 1e-6) aF.copy(upHint).addScaledVector(aU, -aU.dot(upHint));
+  if (aF.lengthSq() < 1e-12) aF.copy(upHint).addScaledVector(aU, -aU.dot(upHint));
   aF.normalize();
   view.q.setFromRotationMatrix(mTmp.makeBasis(aD.copy(aF).cross(aU), aU, aO.copy(aF).negate()));
   view.qGoal.copy(view.q);
@@ -1632,13 +1633,21 @@ function setRig(X, P, upHint, onGround) {
   view.onGround = onGround; view.vel.set(0, 0);
 }
 /** Recale le pivot sur ce que la caméra regarde ; s'il n'y a que du ciel, le pivot reste devant elle, en l'air. */
-function anchor(dir) {
+function anchor(dir, screenRotation) {
   aP.copy(camera.position);
-  if (!dir) dir = camera.getWorldDirection(aD);
-  const upHint = aX.set(0, 1, 0).applyQuaternion(camera.quaternion).clone();
+  if (!dir) {
+    dir = camera.getWorldDirection(aD);
+    if (view.roll) screenRotation = camera.quaternion;
+  }
+  const upHint = aX.copy(AY).applyQuaternion(screenRotation || camera.quaternion).clone();
   const t = castTerrain(aP, dir);
   const rho = t ?? clamp(view.dist, 5, 400);
   setRig(aX.copy(aP).addScaledVector(dir, Math.max(rho, 0.05)), aP, upHint, t !== null);
+  if (screenRotation) {
+    // Exprimer la droite du pivot dans le repère de l'écran garde le haut de l'image, même à la verticale.
+    aX.copy(AX).applyQuaternion(view.q).applyQuaternion(qTmp.copy(screenRotation).invert());
+    view.roll = view.rollGoal = Math.atan2(-aX.y, aX.x);
+  }
 }
 /** Tourne la caméra sur place : dx vers la droite, dy vers le bas, en radians. */
 const lD = new THREE.Vector3(), lZ = new THREE.Vector3(), lR = new THREE.Vector3();
@@ -1651,6 +1660,22 @@ function lookAround(dx, dy) {
   const nadir = Math.acos(clamp(-lD.dot(lZ), -1, 1)), turn = clamp(nadir - dy, 0.02, LOOK_MAX) - nadir;
   lD.applyAxisAngle(lR, turn).applyAxisAngle(lZ, -dx).normalize();
   anchor(lD);
+}
+
+function dragLook(dx, dy) {
+  // Tourner selon les axes de l'écran, y compris quand on regarde droit vers le sol.
+  camera.rotateY(-dx);
+  camera.rotateX(-dy);
+  lD.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  lZ.copy(camera.position).normalize();
+  const nadir = Math.acos(clamp(-lD.dot(lZ), -1, 1));
+  if (nadir > LOOK_MAX) {
+    lR.crossVectors(lD, lZ);
+    if (lR.lengthSq() < 1e-12) lR.copy(AX).applyQuaternion(camera.quaternion);
+    camera.quaternion.premultiply(qTmp.setFromAxisAngle(lR.normalize(), LOOK_MAX - nadir));
+    lD.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  }
+  anchor(lD, camera.quaternion);
 }
 
 const sun = { lon: -52, ls: 70, speed: 1 };
@@ -1793,6 +1818,7 @@ function orbitAbove(ex, north = false) {
   view.rP = view.rPGoal = R + ex * surfaceAt(lat, lon);
   view.dist = view.distGoal = UP_DIST;
   view.tilt = view.tiltGoal = 0;
+  view.roll = view.rollGoal = 0;
   view.onGround = true; view.vel.set(0, 0); view.rate = 3; view.snap = null;
 }
 /** Repartir : remonte en douceur vers la vue orbitale au-dessus du point, nord en haut, et rend l'exagération d'avant. */
@@ -1972,13 +1998,15 @@ function orbitCamera(dt) {
   view.q.slerp(view.qGoal, k);
   view.dist = Math.exp(Math.log(view.dist) + (Math.log(view.distGoal) - Math.log(view.dist)) * k);
   view.tilt += (view.tiltGoal - view.tilt) * k;
+  view.roll += (view.rollGoal - view.roll) * k;
   view.rP += (view.rPGoal - view.rP) * k;
 
   vUp.copy(AY).applyQuaternion(view.q); vFwd.set(0, 0, -1).applyQuaternion(view.q);
   view.lat = latOf(vUp); view.lon = lonOf(vUp);
   const ex = shared.uEx.value;
   vT.copy(vUp).multiplyScalar(view.rP);
-  const t = clamp(autoTilt(view.dist) + view.tilt, 0, LOOK_MAX), ct = Math.cos(t), st = Math.sin(t);
+  // Avec un pivot dans le ciel, sa verticale diffère de celle de la caméra où le regard a déjà été borné.
+  const t = clamp(autoTilt(view.dist) + view.tilt, 0, view.onGround ? LOOK_MAX : Math.PI), ct = Math.cos(t), st = Math.sin(t);
   view.tiltNow = t;
   camera.position.copy(vT).addScaledVector(vUp, view.dist * ct).addScaledVector(vFwd, -view.dist * st);
   camLat = latOf(camera.position); camLon = lonOf(camera.position);
@@ -1989,6 +2017,7 @@ function orbitCamera(dt) {
   }
   camera.up.copy(vFwd).multiplyScalar(ct).addScaledVector(vUp, st);
   camera.lookAt(vT);
+  if (view.roll) camera.rotateZ(view.roll);
 }
 
 /* Fin commune : mesures de la caméra, plans de coupe, Soleil et ciel.
@@ -2190,7 +2219,10 @@ canvas.addEventListener('pointerdown', e => {
   if (document.pointerLockElement !== canvas) canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mode });
   canvas.classList.add('drag'); canvas.focus({ preventScroll: true });
-  if (!walk.on) anchor();
+  if (!walk.on) {
+    anchor();
+    if (mode !== 'look') view.rollGoal = 0;
+  }
   moved = 0; lastMoveT = performance.now(); pinch = null;
   userMoved();
 });
@@ -2221,7 +2253,7 @@ canvas.addEventListener('pointermove', e => {
   }
   if (pointers.size === 1) {
     if (p.mode === 'orbit') orbit(dx * 0.005, -dy * 0.005);
-    else if (p.mode === 'look') lookAround(dx / cssFocal(), dy / cssFocal());
+    else if (p.mode === 'look') dragLook(dx / cssFocal(), dy / cssFocal());
     else dragPan(dx, dy, performance.now());
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
